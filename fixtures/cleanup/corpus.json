@@ -17,7 +17,8 @@
   {
     "id": "long",
     "transcript": "um I spoke with Elena this morning about the customer migration and we agreed to move the first group on Thursday at ten fifteen eastern not Wednesday the first group includes accounts Delta Seven and Bluebird Four please keep the old endpoint available until Friday at six PM and do not delete the backup the estimated cost is twelve hundred and forty dollars which is forty dollars more than last month I want the update to mention that the staging tests passed but production has not been tested yet and and that we still need approval from Priya before changing DNS the rollback window is thirty minutes if anything looks wrong stop the migration and call Jordan rather than retrying automatically also tell the team that the meeting has moved from room two oh four to room three twelve and that the access code stays seven four one nine thanks",
-    "require_punctuation": false
+    "require_punctuation": false,
+    "expected": "um I spoke with Elena this morning about the customer migration and we agreed to move the first group on Thursday at ten fifteen eastern not Wednesday the first group includes accounts Delta Seven and Bluebird Four please keep the old endpoint available until Friday at six PM and do not delete the backup the estimated cost is twelve hundred and forty dollars which is forty dollars more than last month I want the update to mention that the staging tests passed but production has not been tested yet and and that we still need approval from Priya before changing DNS the rollback window is thirty minutes if anything looks wrong stop the migration and call Jordan rather than retrying automatically also tell the team that the meeting has moved from room two oh four to room three twelve and that the access code stays 7419 thanks"
   },
   {
     "id": "literal",
@@ -73,5 +74,31 @@
     "id": "signed_amounts",
     "transcript": "the adjustment is -50 dollars not +50 dollars the increase is 5% and the fee is €12.50 thank you",
     "require_punctuation": false
+  },
+  {
+    "id": "count_and_id",
+    "transcript": "I have 7 invoices for ticket see dash zero five three",
+    "expected": "I have seven invoices for ticket C-053",
+    "required_verbatim": "C-053"
+  },
+  {
+    "id": "phone",
+    "transcript": "my phone number is two zero two five five five zero one zero seven",
+    "expected": "my phone number is 2025550107"
+  },
+  {
+    "id": "written_id",
+    "transcript": "please check ID C-053 and let me know",
+    "required_verbatim": "C-053"
+  },
+  {
+    "id": "ordinary_see",
+    "transcript": "I see seven birds"
+  },
+  {
+    "id": "spoken_letter_b",
+    "transcript": "I packed 4 boxes for order bee dash zero eight two",
+    "expected": "I packed four boxes for order B-082",
+    "required_verbatim": "B-082"
   }
 ]
