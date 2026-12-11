@@ -314,8 +314,9 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
                 return 0
             }
             beginWorkflow()
-            configure()
+            // Opening the AppKit window can run the queued start task reentrantly.
             config = DictationConfig(endpoint:"http://127.0.0.1:13306/v1",asrModel:"next-asr",cleanupModel:"next-cleanup",cleanupPrompt:"next synthetic prompt")
+            configure()
             settings.window.close()
         } else if CommandLine.arguments.contains("--smoke-settings-recording-appearance") {
             precondition(Bundle.main.bundleIdentifier?.hasPrefix("com.itomek.lemonvox.test.") == true,
