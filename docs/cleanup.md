@@ -11,8 +11,11 @@ mode retain compatible-server behavior.
 Saved model selections and custom prompts remain intact. The previous built-in
 prompt upgrades to the shared preservation prompt; Reset prompt uses that same
 prompt. It asks for punctuation and removal of obvious fillers and immediate
-accidental repetition, while preserving words, spoken numbers, names, negations,
-clauses, language, tone, literal instructions, greetings and closings. A prompt
+accidental repetition. It resolves explicit self-corrections in place, keeping surrounding
+details and retaining "I mean" when it introduces an explanation. Otherwise it preserves words, names, negations,
+clauses, language, tone, literal instructions, greetings and closings. In English prose it spells out small counts. Clearly dictated IDs use
+letters, digits and separators (for example, “ticket see dash zero five three”
+becomes “ticket C-053”), and phone numbers use digits. A prompt
 cannot guarantee a model's fidelity; qualification requires inspecting its output.
 
 There is no automatically selected cleanup model. Gemma E2B remains a candidate
@@ -38,7 +41,8 @@ logs do not assert that a request was cold/warm or that its wording was faithful
 `fixtures/cleanup/corpus.json` contains synthetic dictation covering the original
 five cases, closings, Polish and mixed-language text, negation, identifiers,
 amounts, ambiguous times and a long dictation. The offline evaluator checks that
-words are retained in order, allowing case/punctuation, obvious fillers and
+words are retained in order against the transcript or the fixture’s expected
+number formatting or self-correction, allowing case/punctuation, obvious fillers and
 immediate repetitions to change. Digit-bearing identifiers retain their internal
 punctuation; numeric signs, currency and percentage symbols also remain significant. The literal fixture also requires quotation and sentence punctuation.
 These checks are deliberately conservative; a pass still needs human review for

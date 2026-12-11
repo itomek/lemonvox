@@ -42,6 +42,10 @@ public:
     void set_device_id(std::wstring device_id);
     std::wstring device_id() const;
 
+    // Prepares the selected endpoint on the worker without starting capture.
+    // A stopped stream can then be reused for consecutive dictations.
+    void prepare();
+
     // Thread-safe. The meter callback runs on the executor at most ~20 Hz while
     // recording, with a value in [0, 1].
     void set_level_callback(LevelCallback callback);

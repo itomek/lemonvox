@@ -17,7 +17,8 @@
   {
     "id": "long",
     "transcript": "um I spoke with Elena this morning about the customer migration and we agreed to move the first group on Thursday at ten fifteen eastern not Wednesday the first group includes accounts Delta Seven and Bluebird Four please keep the old endpoint available until Friday at six PM and do not delete the backup the estimated cost is twelve hundred and forty dollars which is forty dollars more than last month I want the update to mention that the staging tests passed but production has not been tested yet and and that we still need approval from Priya before changing DNS the rollback window is thirty minutes if anything looks wrong stop the migration and call Jordan rather than retrying automatically also tell the team that the meeting has moved from room two oh four to room three twelve and that the access code stays seven four one nine thanks",
-    "require_punctuation": false
+    "require_punctuation": false,
+    "expected": "um I spoke with Elena this morning about the customer migration and we agreed to move the first group on Thursday at ten fifteen eastern not Wednesday the first group includes accounts Delta Seven and Bluebird Four please keep the old endpoint available until Friday at six PM and do not delete the backup the estimated cost is twelve hundred and forty dollars which is forty dollars more than last month I want the update to mention that the staging tests passed but production has not been tested yet and and that we still need approval from Priya before changing DNS the rollback window is thirty minutes if anything looks wrong stop the migration and call Jordan rather than retrying automatically also tell the team that the meeting has moved from room two oh four to room three twelve and that the access code stays 7419 thanks"
   },
   {
     "id": "literal",
@@ -73,5 +74,86 @@
     "id": "signed_amounts",
     "transcript": "the adjustment is -50 dollars not +50 dollars the increase is 5% and the fee is €12.50 thank you",
     "require_punctuation": false
+  },
+  {
+    "id": "count_and_id",
+    "transcript": "I have 7 invoices for ticket see dash zero five three",
+    "expected": "I have seven invoices for ticket C-053",
+    "required_verbatim": "C-053"
+  },
+  {
+    "id": "phone",
+    "transcript": "my phone number is two zero two five five five zero one zero seven",
+    "expected": "my phone number is 2025550107"
+  },
+  {
+    "id": "written_id",
+    "transcript": "please check ID C-053 and let me know",
+    "required_verbatim": "C-053"
+  },
+  {
+    "id": "ordinary_see",
+    "transcript": "I see seven birds"
+  },
+  {
+    "id": "spoken_letter_b",
+    "transcript": "I packed 4 boxes for order bee dash zero eight two",
+    "expected": "I packed four boxes for order B-082",
+    "required_verbatim": "B-082"
+  },
+  {
+    "id": "corrected_object",
+    "transcript": "We have to build a table that has four legs. No, I'm sorry. I mean a chair. And I want it done by Monday.",
+    "expected": "We have to build a chair that has four legs, and I want it done by Monday."
+  },
+  {
+    "id": "short_replacement",
+    "transcript": "it's under the table, i mean chair",
+    "expected": "It's under the chair."
+  },
+  {
+    "id": "corrected_project",
+    "transcript": "Move project Omega to production, no I mean project Alpha.",
+    "expected": "Move project Alpha to production."
+  },
+  {
+    "id": "correction_with_id",
+    "transcript": "Please assign ticket C-053 to Maya, sorry, to Nina, before Friday.",
+    "expected": "Please assign ticket C-053 to Nina before Friday.",
+    "required_verbatim": "C-053"
+  },
+  {
+    "id": "clarification",
+    "transcript": "By chair I mean the person leading the meeting."
+  },
+  {
+    "id": "delayed_project_correction",
+    "transcript": "Send the cotton sample to the blue room. No, sorry, actually the linen sample.",
+    "expected": "Send the linen sample to the blue room."
+  },
+  {
+    "id": "delayed_date_correction",
+    "transcript": "Move the Cedar project to review on Tuesday. Sorry, actually on Thursday.",
+    "expected": "Move the Cedar project to review on Thursday."
+  },
+  {
+    "id": "additional_recipient",
+    "transcript": "Can you send Maya the notes from the build review after lunch? Sorry, copy Nina.",
+    "expected": "Can you send Maya the notes from the build review after lunch and copy Nina?"
+  },
+  {
+    "id": "withdrawn_instruction",
+    "transcript": "Go ahead and merge it once the build passes. Actually, hold off on merging it. I want to try it locally first.",
+    "expected": "Hold off on merging it. I want to try it locally first."
+  },
+  {
+    "id": "ambiguous_weekday",
+    "transcript": "Let's move the review from Tuesday to Thursday. Sorry, Wednesday.",
+    "expected": "Let's move the review from Tuesday to Thursday. Sorry, Wednesday."
+  },
+  {
+    "id": "restarted_clause",
+    "transcript": "I enter the address and then it sends me, or rather it shows me the route.",
+    "expected": "I enter the address and it shows me the route."
   }
 ]

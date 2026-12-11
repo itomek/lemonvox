@@ -49,6 +49,8 @@ typedef enum { LV_CLEANUP_BACKEND_GENERIC = 0, LV_CLEANUP_BACKEND_LEMONADE = 1 }
 typedef enum { LV_CLEANUP_THINKING_DISABLED = 0, LV_CLEANUP_THINKING_SERVER_DEFAULT = 1 } LVCleanupThinking;
 
 /* Static storage; native defaults use the same preservation requirements. */
+const char *lv_cleanup_previous_default_prompt(void);
+const char *lv_cleanup_number_formatting_prompt(void);
 const char *lv_cleanup_default_prompt(void);
 
 typedef struct LVProtocolConfig {
@@ -223,6 +225,7 @@ void lv_protocol_inventory_free(LVProtocolInventory *inventory);
 }
 
 #include "adapters.h"
+#include <optional>
 
 #include <string>
 #include <vector>
@@ -324,6 +327,8 @@ public:
     static LVProtocolStatus parse_inventory(const std::vector<std::uint8_t> &json, ProtocolInventory &inventory);
     static LVProtocolStatus validate_models(const std::vector<std::uint8_t> &json,
         const ProtocolConfiguration &config);
+    static LVProtocolStatus prepare_models(const std::vector<std::uint8_t> &inventory,
+        const ProtocolConfiguration &config, std::optional<TransportRequest> &warmup);
 };
 
 } // namespace lemonvox

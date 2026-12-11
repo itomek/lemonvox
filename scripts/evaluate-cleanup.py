@@ -54,8 +54,12 @@ def evaluate(fixture, sample):
         issues.append('unfinished')
     if not isinstance(content, str) or not content.strip():
         issues.append('empty')
-    elif not preserves(fixture['transcript'], content):
-        issues.append('changed_words')
+    else:
+        if fixture['id'] == 'phone':
+            # Accept common display grouping while retaining every digit.
+            content = re.sub(r'(?<=\d)[ ().-]+(?=\d)', '', content)
+        if fixture.get('required_verbatim', '') not in content or not preserves(fixture.get('expected', fixture['transcript']), content):
+            issues.append('changed_words')
     if fixture.get('require_punctuation') and isinstance(content, str):
         # A literal quotation needs boundaries and the trailing dictated sentence.
         if not re.search(r'[.!?][\s\"”]+(?:this|This)\b', content):

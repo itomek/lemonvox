@@ -198,6 +198,7 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
     const WinPreferences &current = preferences_->current();
 
     capture_ = std::make_unique<WasapiCapture>(executor_, current.capture_device_id);
+    if (sample_wav_.empty()) capture_->prepare();
     transport_ = std::make_unique<WinHttpTransport>(executor_);
     catalog_transport_ = std::make_unique<WinHttpTransport>(executor_);
     InsertionOptions insertion_options;
@@ -312,7 +313,10 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
         if (!store_.save(updated)) return false;
         // Applies to the next operation; a running one keeps its snapshot.
         preferences_->replace(updated);
-        capture_->set_device_id(updated.capture_device_id);
+        if (capture_->device_id() != updated.capture_device_id) {
+            capture_->set_device_id(updated.capture_device_id);
+            if (sample_wav_.empty()) capture_->prepare();
+        }
         health_->set_endpoint(updated.endpoint);
         return true;
     };

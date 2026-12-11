@@ -64,7 +64,6 @@ extension PasteTransaction: WorkflowNativePaste {}
     private var captureShutdownComplete = false
     private var transportShutdownComplete = false
     private var insertionShutdownComplete = false
-    var onCaptureWillStart: () -> Void = {}
 
     init(capture: any WorkflowNativeCapture, transport: any WorkflowNativeTransport,
         paste: any WorkflowNativePaste, posting: any WorkflowNativeEventPosting) {
@@ -92,7 +91,6 @@ extension PasteTransaction: WorkflowNativePaste {}
 
     func captureStart(operation: UInt64, requestID: UInt64) {
         guard !shuttingDown else { return }
-        onCaptureWillStart()
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             let adapterError: LVWorkflowAdapterError
@@ -156,6 +154,7 @@ extension PasteTransaction: WorkflowNativePaste {}
             let body: Data
             let requestStarted = ProcessInfo.processInfo.systemUptime
             do {
+                try Task.checkCancellation()
                 let response = try await transport.send(nativeRequest)
                 body = response.0
                 status = response.1

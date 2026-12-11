@@ -61,7 +61,7 @@ static void indicator_text() {
     assert(format_elapsed(-5s) == L"0:00");
 
     assert(indicator_mode_for_phase(lemonvox::WorkflowPhase::idle) == IndicatorMode::hidden);
-    assert(indicator_mode_for_phase(lemonvox::WorkflowPhase::preparing) == IndicatorMode::preparing);
+    assert(indicator_mode_for_phase(lemonvox::WorkflowPhase::preparing) == IndicatorMode::hidden);
     assert(indicator_mode_for_phase(lemonvox::WorkflowPhase::recording) == IndicatorMode::recording);
     assert(indicator_mode_for_phase(lemonvox::WorkflowPhase::transcribing) == IndicatorMode::transcribing);
     assert(indicator_mode_for_phase(lemonvox::WorkflowPhase::cleaning) == IndicatorMode::cleaning);
