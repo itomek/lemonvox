@@ -49,7 +49,7 @@ POINT default_anchor() {
     HMONITOR monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     const RECT work = work_area(monitor);
     const float scale = static_cast<float>(monitor_dpi(monitor)) / 96.0f;
-    return POINT{(work.left + work.right) / 2, work.bottom - std::lround(48.0f * scale)};
+    return POINT{(work.left + work.right) / 2, work.bottom - std::lround(16.0f * scale)};
 }
 
 std::unique_ptr<Gdiplus::Font> make_font(float pixels, bool strong) {
@@ -222,7 +222,7 @@ Layout IndicatorWindow::Impl::compute_layout(float k) const {
             out.buttons.push_back({id, rect, indicator_button_label(id, state), false});
         }
         if (state.mode == IndicatorMode::preparing || state.mode == IndicatorMode::recording) {
-            out.meter = RectF((width - 40 * k) / 2, 8 * k, 40 * k, 28 * k);
+            out.meter = RectF((width - 46 * k) / 2, 8 * k, 46 * k, 28 * k);
         } else if (is_processing(state.mode)) {
             out.spinner = RectF(width / 2 - 10 * k, 12 * k, 20 * k, 20 * k);
         } else {
@@ -338,12 +338,12 @@ void IndicatorWindow::Impl::paint(Gdiplus::Graphics &g) const {
         const double level = std::clamp(state.level, 0.0, 1.0);
         for (int index = 0; index < 7; ++index) {
             const double amplitude = level * (0.45 + 0.55 * std::fabs(std::sin(index * 0.8 + tick)));
-            const float bar_height = (4.0f + 18.0f * static_cast<float>(amplitude)) * k;
+            const float bar_height = (12.0f + 16.0f * static_cast<float>(amplitude)) * k;
             Gdiplus::GraphicsPath path;
             add_round_rect(path,
-                           Gdiplus::RectF(layout.meter.X + (index * 6.0f + 1.0f) * k,
-                                          layout.meter.Y + (layout.meter.Height - bar_height) / 2, 3 * k, bar_height),
-                           1.5f * k);
+                           Gdiplus::RectF(layout.meter.X + index * 7.0f * k,
+                                          layout.meter.Y + (layout.meter.Height - bar_height) / 2, 4 * k, bar_height),
+                           2 * k);
             g.FillPath(&brush, &path);
         }
     }
