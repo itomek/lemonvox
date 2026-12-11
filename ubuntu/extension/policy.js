@@ -22,7 +22,7 @@ export function normalizeBackendState(state) {
 export function stateLabel(state) {
     switch (state) {
     case 'preparing':
-        return 'Preparing';
+        return 'Starting microphone…';
     case 'recording':
         return 'Recording';
     case 'transcribing':

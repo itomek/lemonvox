@@ -75,6 +75,7 @@ function testInvalidBackendStateFailsClosed() {
 }
 
 function testStateLabelsNeverExposeDictatedResult() {
+    equal(stateLabel('preparing'), 'Starting microphone…', 'capture startup label');
     equal(stateLabel('recording'), 'Recording', 'recording label');
     equal(stateLabel('transcribing'), 'Transcribing', 'transcribing label');
     equal(stateLabel('unavailable'), 'LemonVox unavailable', 'unavailable label');

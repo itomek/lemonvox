@@ -113,7 +113,6 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         callbacks.diagnostic = { [weak self] event, error, status in self?.workflowDiagnostic(event, error, status) }
         let bridge = WorkflowBridge(native: workflowAdapter, callbacks: callbacks)
         workflowAdapter.attach(bridge)
-        workflowAdapter.onCaptureWillStart = { [weak self] in self?.workflowWaitingForMicrophone() }
         return bridge
     }()
     var workflowCreated = false
@@ -785,7 +784,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         let epoch = launchTracker.begin()
         pendingLaunchEpoch = epoch
         panel.overlay.isSample = false
-        panel.overlay.progressLabel = "CHECKING LOCAL MODELS"
+        panel.overlay.progressLabel = "STARTING MICROPHONE"
         setShortcutEditingEnabled(false)
         panel.present(.processing)
         activateCancellationBinding()
@@ -814,17 +813,11 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         }
     }
 
-    private func workflowWaitingForMicrophone() {
-        guard launchTracker.activeOperation != nil else { return }
-        panel.overlay.progressLabel = "WAITING FOR MICROPHONE"
-        panel.overlay.needsDisplay = true
-    }
-
     private func workflowPhaseChanged(_ operation: UInt64, _ phase: LVWorkflowPhase) {
         guard launchTracker.acceptPhase(operation: operation, phase: phase) else { return }
         switch phase {
         case LV_WORKFLOW_PHASE_PREPARING:
-            panel.overlay.progressLabel = "CHECKING LOCAL MODELS"
+            panel.overlay.progressLabel = "STARTING MICROPHONE"
             panel.present(.processing)
         case LV_WORKFLOW_PHASE_RECORDING:
             panel.present(.recording)

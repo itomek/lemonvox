@@ -5,7 +5,9 @@
 #include <windows.h>
 
 #include <cassert>
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace lemonvox;
@@ -27,6 +29,7 @@ struct FakeCapture final : CaptureAdapter {
     std::vector<std::uint8_t> wav;
     AdapterError start_error = AdapterError::none;
     int stops = 0;
+    int cancels = 0;
     explicit FakeCapture(Executor &e) : executor(e) {}
     void start(OperationId op, VoidCompletion done) override {
         executor.post([op, done, error = start_error] { done(op, {error}); });
@@ -35,7 +38,7 @@ struct FakeCapture final : CaptureAdapter {
         ++stops;
         executor.post([op, done, bytes = wav] { done(op, {AdapterError::none, bytes}); });
     }
-    void cancel(OperationId) override {}
+    void cancel(OperationId) override { ++cancels; }
     void shutdown() override {}
 };
 
@@ -44,19 +47,22 @@ struct FakeTransport final : ByteTransport {
     Executor &executor;
     std::vector<std::string> paths;
     bool network_down = false;
+    bool defer_models = false;
+    std::function<void()> models_response;
     explicit FakeTransport(Executor &e) : executor(e) {}
     void send(OperationId op, TransportRequest request, TransportCompletion done) override {
         paths.push_back(request.url);
+        const bool is_models = request.url.find("/models") != std::string::npos;
         TransportResponse response;
         if (network_down) {
             response.error = AdapterError::network;
         } else {
             response.status = 200;
             std::string body;
-            if (request.url.find("/models") != std::string::npos) {
+            if (is_models) {
                 body = R"({"object":"list","data":[)"
-                    R"({"id":"asr","object":"model","owned_by":"lemonade","recipe":"whispercpp","downloaded":true,"labels":["transcription"]},)"
-                    R"({"id":"llm","object":"model","owned_by":"lemonade","recipe":"llamacpp","downloaded":true,"labels":["chat"]}]})";
+                    R"({"id":"asr","object":"model","owned_by":"fixture","recipe":"whispercpp","downloaded":true,"labels":["transcription"]},)"
+                    R"({"id":"llm","object":"model","owned_by":"fixture","recipe":"llamacpp","downloaded":true,"labels":["chat"]}]})";
             } else if (request.url.find("/audio/transcriptions") != std::string::npos) {
                 body = R"({"text":"um hello world"})";
             } else {
@@ -64,7 +70,19 @@ struct FakeTransport final : ByteTransport {
             }
             response.bytes.assign(body.begin(), body.end());
         }
-        executor.post([op, done, response] { done(op, response); });
+        auto finish = [op, done, response] { done(op, response); };
+        if (is_models && defer_models) {
+            assert(!models_response);
+            models_response = std::move(finish);
+        } else {
+            executor.post(std::move(finish));
+        }
+    }
+    void respond_to_models() {
+        assert(models_response);
+        auto finish = std::move(models_response);
+        models_response = {};
+        executor.post(std::move(finish));
     }
     void cancel(OperationId) override {}
     void shutdown() override {}
@@ -212,12 +230,31 @@ void invalid_configuration_fails_synchronously_with_settings_action() {
     assert(h.transport.paths.empty());
 }
 
-void unreachable_server_reports_lemonade_unavailable() {
+void unavailable_server_stops_recording_without_a_stop_trigger() {
     Harness h;
     h.transport.network_down = true;
+    h.transport.defer_models = true;
     h.controller.toggle();
+    h.wait_for_phase(WorkflowPhase::recording);
+    assert(!h.failed && h.transport.paths.size() == 1);
+    h.transport.respond_to_models();
     pump_until(h.failed);
     assert(h.failed && h.failure.text.find(L"Server unavailable") == 0);
+    assert(h.controller.phase() == WorkflowPhase::idle);
+    assert(h.capture.stops == 0 && h.capture.cancels == 1 && h.transport.paths.size() == 1);
+}
+
+void quick_stop_waits_for_the_recordings_model_check() {
+    Harness h;
+    h.transport.defer_models = true;
+    h.controller.toggle();
+    h.wait_for_phase(WorkflowPhase::recording);
+    assert(h.controller.stop());
+    h.wait_for_phase(WorkflowPhase::transcribing);
+    assert(h.transport.paths.size() == 1 && h.capture.stops == 1 && !h.failed);
+    h.transport.respond_to_models();
+    pump_until(h.inserted);
+    assert(h.inserted && !h.failed && h.transport.paths.size() == 3);
 }
 
 void request_timeout_does_not_claim_server_is_unavailable() {
@@ -297,7 +334,8 @@ int main() {
     stop_button_finishes_once();
     failed_dispatch_offers_copy();
     invalid_configuration_fails_synchronously_with_settings_action();
-    unreachable_server_reports_lemonade_unavailable();
+    unavailable_server_stops_recording_without_a_stop_trigger();
+    quick_stop_waits_for_the_recordings_model_check();
     request_timeout_does_not_claim_server_is_unavailable();
     microphone_denial_maps_to_privacy_action();
     changed_original_does_not_block_completion_focus();

@@ -331,6 +331,9 @@ struct FakeDevice {
     std::atomic<bool> lose{false};
     std::atomic<int> opened{0};
     std::atomic<int> closed{0};
+    std::atomic<int> started{0};
+    std::atomic<int> reset{0};
+    std::atomic<bool> invalidate_next_start{false};
 };
 
 class FakeStream final : public CaptureStream {
@@ -346,8 +349,16 @@ public:
     const PcmFormat &format() const override { return device_->format; }
     HANDLE ready_event() const override { return event_; }
     CaptureFailureReason start() override {
+        ++device_->started;
+        if (device_->invalidate_next_start.exchange(false)) return CaptureFailureReason::device_lost;
         SetEvent(event_);
         return device_->start_result;
+    }
+    bool stop_and_reset() override {
+        ++device_->reset;
+        offset_ = 0;
+        ResetEvent(event_);
+        return true;
     }
     CaptureFailureReason read(const PacketSink &sink) override {
         if (device_->lose) return CaptureFailureReason::device_lost;
@@ -447,6 +458,39 @@ void contract_stop_without_start_and_short_recording() {
     const auto result = h.stop(8);
     // Too short: empty bytes, which the core reports as a recording failure.
     assert(result.error == AdapterError::none && result.bytes.empty());
+}
+
+void prepared_capture_stays_idle_and_reuses_the_stream() {
+    Harness h;
+    h.capture->prepare();
+    assert(h.stop(99).error == AdapterError::invalid_input); // Worker queue barrier.
+    assert(h.device->opened == 1 && h.device->started == 0);
+
+    h.device->pcm = float_stereo_sine(48000, 0.5, 440.0, 0.5);
+    assert(h.start(1) == AdapterError::none);
+    check_header(h.stop(1).bytes, 8000);
+    assert(h.device->opened == 1 && h.device->started == 1 && h.device->reset == 1);
+
+    assert(h.start(2) == AdapterError::none);
+    h.capture->cancel(2);
+    assert(h.stop(99).error == AdapterError::invalid_input);
+    assert(h.device->opened == 1 && h.device->started == 2 && h.device->reset == 2);
+
+    // An idle stream can be invalidated by a Windows default-device change.
+    h.device->invalidate_next_start = true;
+    assert(h.start(3) == AdapterError::none);
+    assert(h.device->opened == 2 && h.device->closed == 1 && h.device->started == 4);
+    h.capture->set_device_id(L"{other-endpoint}");
+    h.capture->prepare();
+    check_header(h.stop(3).bytes, 8000);
+    assert(h.stop(99).error == AdapterError::invalid_input);
+    assert(h.device->opened == 3 && h.device->closed == 2);
+    assert(h.device->last_id == L"{other-endpoint}");
+    assert(h.start(4) == AdapterError::none);
+    check_header(h.stop(4).bytes, 8000);
+    assert(h.device->opened == 3);
+    h.capture->shutdown();
+    assert(h.device->closed == 3);
 }
 
 void contract_start_failures() {
@@ -566,6 +610,7 @@ int main() {
     hresult_mapping();
     contract_records_and_converts();
     contract_stop_without_start_and_short_recording();
+    prepared_capture_stays_idle_and_reuses_the_stream();
     contract_start_failures();
     contract_device_lost_mid_recording();
     contract_cancel_suppresses_completions();

@@ -70,7 +70,7 @@ private:
             }, this);
             switch (phase) {
                 case lv::WorkflowPhase::idle: break;
-                case lv::WorkflowPhase::preparing: message_ = "Checking models…"; break;
+                case lv::WorkflowPhase::preparing: message_ = "Starting microphone…"; break;
                 case lv::WorkflowPhase::recording: message_ = "Listening. Stop finishes; Cancel discards."; break;
                 case lv::WorkflowPhase::transcribing: message_ = "Transcribing…"; break;
                 case lv::WorkflowPhase::cleaning: message_ = "Cleaning up…"; break;
