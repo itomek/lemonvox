@@ -204,12 +204,18 @@ int run(const std::wstring &app_path) {
         SendMessageW(g_edit, EM_SETSEL, 6, 6);
         REQUIRE(double_alt());
         pump_for(2500);
+        const HWND indicator = FindWindowW(L"LemonVoxIndicator", nullptr);
+        REQUIRE(indicator && IsWindowVisible(indicator));
         REQUIRE(foreground_is_ours() && GetFocus() == g_edit);
         REQUIRE(double_alt());
         const ULONGLONG started = GetTickCount64();
         while (edit_text().find(L"Friday") == std::wstring::npos && GetTickCount64() < started + 180000) pump_for(100);
         const ULONGLONG elapsed = GetTickCount64() - started;
+        const ULONGLONG hide_deadline = GetTickCount64() + 250;
+        while (IsWindowVisible(indicator) && GetTickCount64() < hide_deadline) pump_for(10);
+        REQUIRE(!IsWindowVisible(indicator));
         pump_for(1500);
+        REQUIRE(!IsWindowVisible(indicator));
         const std::wstring text = edit_text();
         std::printf("inserted after %llu ms: %ls\n", elapsed, text.c_str());
         REQUIRE(text.rfind(L"Note: ", 0) == 0);

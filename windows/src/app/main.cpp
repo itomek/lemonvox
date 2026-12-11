@@ -206,6 +206,11 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
     transport_ = std::make_unique<WinHttpTransport>(executor_);
     catalog_transport_ = std::make_unique<WinHttpTransport>(executor_);
     InsertionOptions insertion_options;
+    insertion_options.paste_dispatched = [this] {
+        executor_.post([this] {
+            if (indicator_->state().mode == ui::IndicatorMode::inserting) indicator_->set_state({});
+        });
+    };
     insertion_ = std::make_unique<WinInsertion>(executor_, std::move(insertion_options));
 
     ui::IndicatorCallbacks indicator_callbacks;
@@ -243,9 +248,7 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
     events.phase = [this](WorkflowPhase phase) { on_phase(phase); };
     events.failed = [this](const UserMessage &message) { show_failure(message); };
     events.inserted = [this] {
-        ui::IndicatorState state;
-        state.mode = ui::IndicatorMode::success;
-        indicator_->set_state(state);
+        indicator_->set_state({});
         refresh_tray();
     };
     events.copy_fallback = [this](const std::wstring &reason) {

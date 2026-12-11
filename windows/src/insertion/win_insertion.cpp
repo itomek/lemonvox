@@ -306,6 +306,7 @@ AdapterError WinInsertion::run_insert(OperationId operation, TargetToken token,
         restore_if_ours();
         return AdapterError::insertion_unavailable;
     }
+    if (options_.paste_dispatched) options_.paste_dispatched();
     // Once dispatched, cancellation must not restore before the target has
     // had time to read the pasted text.
     wait(options_.restore_delay_ms, operation, false);
