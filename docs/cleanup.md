@@ -10,9 +10,11 @@ mode retain compatible-server behavior.
 
 Saved model selections and custom prompts remain intact. The previous built-in
 prompt upgrades to the shared preservation prompt; Reset prompt uses that same
-prompt. It asks for punctuation and removal of obvious fillers and immediate
-accidental repetition. It resolves explicit self-corrections in place, keeping surrounding
-details and retaining "I mean" when it introduces an explanation. Otherwise it preserves words, names, negations,
+prompt. It removes empty lead-ins such as “Okay, so” and keeps meaningful uses
+such as “wait for my okay.” It resolves explicit corrections in place. When a
+speaker abandons or reaffirms a choice, it keeps the intended choice, relevant
+reservations and independent requirements. It retains "I mean" when it
+introduces an explanation. Otherwise it preserves words, names, negations,
 clauses, language, tone, literal instructions, greetings and closings. In English prose it spells out small counts. Clearly dictated IDs use
 letters, digits and separators (for example, “ticket see dash zero five three”
 becomes “ticket C-053”), and phone numbers use digits. A prompt
