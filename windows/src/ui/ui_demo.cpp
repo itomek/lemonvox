@@ -195,9 +195,7 @@ int run(HINSTANCE instance, bool smoke) {
                         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
                     if (elapsed >= hold || !wait(40ms)) break;
                     const double level = 0.35 + 0.6 * std::fabs(std::sin(frame * 0.37));
-                    // Show realistic elapsed time even in the compressed smoke run.
-                    const auto shown = smoke ? elapsed * 4 : elapsed;
-                    post_checked([&indicator_window, level, shown] { indicator_window.set_level(level, shown); });
+                    post_checked([&indicator_window, level] { indicator_window.set_level(level); });
                 }
             }
         } while (!smoke && !stop);

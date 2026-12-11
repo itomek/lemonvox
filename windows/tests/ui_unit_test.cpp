@@ -55,13 +55,8 @@ static void clamping() {
 }
 
 static void indicator_text() {
-    assert(format_elapsed(0ms) == L"0:00");
-    assert(format_elapsed(65s) == L"1:05");
-    assert(format_elapsed(3725s) == L"1:02:05");
-    assert(format_elapsed(-5s) == L"0:00");
-
     assert(indicator_mode_for_phase(lemonvox::WorkflowPhase::idle) == IndicatorMode::hidden);
-    assert(indicator_mode_for_phase(lemonvox::WorkflowPhase::preparing) == IndicatorMode::hidden);
+    assert(indicator_mode_for_phase(lemonvox::WorkflowPhase::preparing) == IndicatorMode::preparing);
     assert(indicator_mode_for_phase(lemonvox::WorkflowPhase::recording) == IndicatorMode::recording);
     assert(indicator_mode_for_phase(lemonvox::WorkflowPhase::transcribing) == IndicatorMode::transcribing);
     assert(indicator_mode_for_phase(lemonvox::WorkflowPhase::cleaning) == IndicatorMode::cleaning);
@@ -69,20 +64,25 @@ static void indicator_text() {
 
     IndicatorState state;
     assert(indicator_status_text(state).empty() && indicator_buttons(state).empty());
+    state.mode = IndicatorMode::preparing;
+    assert(indicator_status_text(state).empty());
+    assert(indicator_accessible_name(state) == L"LemonVox: Starting microphone");
+    assert(indicator_buttons(state) == std::vector<IndicatorButton>{IndicatorButton::cancel});
     state.mode = IndicatorMode::recording;
-    state.elapsed = 7s;
-    assert(indicator_status_text(state) == L"Listening  0:07");
+    assert(indicator_status_text(state).empty());
     assert(indicator_accessible_name(state) == L"LemonVox: Listening");
     assert((indicator_buttons(state) == std::vector<IndicatorButton>{IndicatorButton::cancel, IndicatorButton::stop}));
     state.mode = IndicatorMode::transcribing;
-    assert(indicator_status_text(state) == L"Transcribing\u2026");
+    assert(indicator_status_text(state).empty() && indicator_accessible_name(state) == L"LemonVox: Transcribing");
     assert(indicator_buttons(state) == std::vector<IndicatorButton>{IndicatorButton::cancel});
     state.mode = IndicatorMode::cleaning;
-    assert(indicator_status_text(state) == L"Cleaning up\u2026");
+    assert(indicator_status_text(state).empty() && indicator_accessible_name(state) == L"LemonVox: Cleaning up");
     state.mode = IndicatorMode::inserting;
-    assert(indicator_status_text(state) == L"Pasting\u2026" && indicator_buttons(state).empty());
+    assert(indicator_status_text(state).empty() && indicator_buttons(state).empty());
     state.mode = IndicatorMode::success;
-    assert(indicator_status_text(state) == L"Inserted");
+    assert(indicator_status_text(state).empty() && indicator_accessible_name(state) == L"LemonVox: Inserted");
+    state.message = L"Copied";
+    assert(indicator_status_text(state) == L"Copied");
     state.mode = IndicatorMode::error;
     state.message = L"Microphone is off.";
     assert(indicator_accessible_name(state) == L"LemonVox error: Microphone is off.");

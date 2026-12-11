@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -102,12 +103,15 @@ private:
     void request_original_target(OperationId operation);
     void request_models(OperationId operation);
     enum class Readiness { idle, checking, loading, ready };
-    void send_readiness_request(OperationId operation, Readiness stage, TransportRequest request);
+    void send_readiness_request(OperationId operation, Readiness stage, TransportRequest request,
+        std::optional<TransportRequest> cleanup_load = std::nullopt);
     void transcribe_if_ready(OperationId operation);
     void request_capture_start(OperationId operation);
+    void warm_cleanup_model(OperationId operation, TransportRequest load);
     void request_capture_stop(OperationId operation);
     void request_transcription(OperationId operation);
     void request_cleanup(OperationId operation, TransportRequest request);
+    void send_cleanup(OperationId operation, TransportRequest request);
     void request_insertion(OperationId operation, std::string text);
     void request_insert(OperationId operation, TargetToken target);
     void fallback_to_text(OperationId operation, WorkflowFallbackReason reason);
@@ -137,6 +141,8 @@ private:
     WorkflowPhase phase_ = WorkflowPhase::idle;
     OperationId next_operation_ = 1;
     OperationId active_operation_ = 0;
+    OperationId warmup_load_ = 0;
+    std::optional<TransportRequest> deferred_cleanup_;
     std::uint64_t next_step_ = 1;
     std::uint64_t pending_step_ = 0;
     Step step_ = Step::none;

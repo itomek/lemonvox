@@ -19,6 +19,8 @@ import Foundation
     var requests: [URLRequest] = []
     var closes = 0
     var cleanupError: Error?
+    var holdLoad = false
+    var pendingLoad: CheckedContinuation<Void, Never>?
     func send(_ request: URLRequest) async throws -> (Data, Int) {
         requests.append(request)
         let body: String
@@ -26,6 +28,12 @@ import Foundation
             precondition(request.httpMethod == "GET" && request.httpBody == nil)
             precondition(request.cachePolicy == .reloadIgnoringLocalCacheData)
             body = #"{"data":[{"id":"asr","downloaded":true,"recipe":"whispercpp","labels":["transcription"]},{"id":"cleanup","downloaded":true,"recipe":"llamacpp","labels":["chat"]}]}"#
+        } else if request.url!.path.hasSuffix("/load") {
+            precondition(request.httpMethod == "POST")
+            let payload = try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: String]
+            precondition(payload == ["model_name": "cleanup"])
+            if holdLoad { await withCheckedContinuation { pendingLoad = $0 } }
+            body = "{}"
         } else if request.url!.path.hasSuffix("/transcriptions") {
             body = #"{"text":"synthetic transcript"}"#
         } else {
@@ -73,6 +81,7 @@ import Foundation
     private static func exercise(destination: String, dispatchAvailable: Bool = true, cancel: Bool = false) async {
         let capture = CaptureFake()
         let transport = TransportFake()
+        transport.holdLoad = true
         let clipboard = ClipboardFake()
         let posting = PostingFake()
         posting.available = dispatchAvailable
@@ -82,7 +91,9 @@ import Foundation
         var outcomes: [WorkflowBridgeOutcome] = []
         var texts: [String] = []
         var failures: [WorkflowBridgeFailure] = []
+        var phase = LV_WORKFLOW_PHASE_IDLE
         var callbacks = WorkflowBridgeCallbacks()
+        callbacks.phaseChanged = { _, next in phase = next }
         callbacks.completed = { _, result in outcomes.append(result) }
         callbacks.textReady = { _, text in texts.append(text) }
         callbacks.failed = { _, failure in failures.append(failure) }
@@ -90,12 +101,17 @@ import Foundation
         adapter.attach(bridge)
         let operation = bridge.start(validConfig())
         precondition(operation != 0)
-        await waitUntil { !transport.requests.isEmpty }
-        precondition(capture.isRecording && transport.requests.count == 1)
-        precondition(transport.requests[0].url?.path == "/v1/models",
-            "Only the model check may run during capture")
+        await waitUntil { transport.pendingLoad != nil }
+        precondition(capture.isRecording && phase == LV_WORKFLOW_PHASE_RECORDING)
+        precondition(transport.requests.map { $0.url!.lastPathComponent } == ["models", "load"])
         precondition(bridge.stop(boundary: "LemonVox-fixture"))
         precondition(!bridge.stop(boundary: "LemonVox-fixture"), "Stop may finish capture only once")
+        await waitUntil { phase == LV_WORKFLOW_PHASE_CLEANING }
+        precondition(!capture.isRecording)
+        precondition(transport.requests.map { $0.url!.lastPathComponent } ==
+            ["models", "load", "transcriptions"])
+        transport.pendingLoad?.resume()
+        transport.pendingLoad = nil
         await waitUntil { paste.active }
         precondition(clipboard.text == "prior copy" && posting.destinations.isEmpty)
         posting.currentFocus = destination // Move focus after cleanup and before dispatch.
@@ -108,7 +124,7 @@ import Foundation
         } else {
             await waitUntil { outcomes.count == 1 }
             precondition(failures.isEmpty && clipboard.text == "Synthetic transcript.")
-            precondition(capture.starts == 1 && transport.requests.count == 3)
+            precondition(capture.starts == 1 && transport.requests.count == 4)
             let cleanup = transport.requests.first { $0.url?.path.hasSuffix("/chat/completions") == true }!
             let cleanupBody = try! JSONSerialization.jsonObject(with:cleanup.httpBody!) as! [String:Any]
             precondition(cleanupBody["enable_thinking"] as? Bool == false)

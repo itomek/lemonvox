@@ -195,7 +195,6 @@ int wmain(int argc, wchar_t **argv) {
                         ui::IndicatorState state;
                         state.mode = ui::IndicatorMode::recording;
                         state.level = 0.55;
-                        state.elapsed = std::chrono::seconds(12);
                         bar.set_anchor(POINT{GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2});
                         bar.set_state(state);
                         pump(350);

@@ -14,6 +14,9 @@ different operations.
 On Windows, macOS and Ubuntu, dictation opens the microphone first. While you
 speak, LemonVox checks both model selections and asks Lemonade to load the
 selected speech model if its inventory identifies it as installed and local.
+With Lemonade cleanup enabled, it also preloads the selected local cleanup model
+if it is downloaded and still needs loading. If you stop before preloading
+starts, cleanup loads on demand.
 If the server is unreachable or a required model is unavailable, recording ends
 and the app shows the error. Stop ends recording immediately. Audio is sent
 once recording has ended and the server is ready.
