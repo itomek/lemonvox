@@ -7,6 +7,7 @@
   {
     "id": "facts",
     "transcript": "okay so the deployment is on Tuesday November seventeenth at nine thirty eastern do not change the API key or restart the server I just need a summary of the errors from build forty two and a follow up email to Sam",
+    "expected": "The deployment is on Tuesday November seventeenth at nine thirty eastern do not change the API key or restart the server I just need a summary of the errors from build forty two and a follow up email to Sam",
     "require_punctuation": false
   },
   {
@@ -155,5 +156,35 @@
     "id": "restarted_clause",
     "transcript": "I enter the address and then it sends me, or rather it shows me the route.",
     "expected": "I enter the address and it shows me the route."
+  },
+  {
+    "id": "abandoned_second_topic",
+    "transcript": "Make the Windows menu more square like the Start menu. And on macOS we have a little... Well, actually no, this is fine. Yeah, let's stick with the way we have it here. Yeah okay.",
+    "expected": "Make the Windows menu more square like the Start menu. Let's stick with the way we have it on macOS."
+  },
+  {
+    "id": "abandoned_second_question",
+    "transcript": "Can we make the Windows menu a little more square like the start menu, and on macOS maybe we can add a little? Well, actually no. Now this is fine. Yeah, let's leave it the way it is.",
+    "expected": "Can we make the Windows menu a little more square like the Start menu? Let's leave the macOS menu the way it is."
+  },
+  {
+    "id": "return_to_original_choice",
+    "transcript": "Okay, so something I was thinking about was converting the app into C++, but I'm not sure if everybody will agree. Oh, actually, I think it's going to be .NET instead, and I want the app to be ready by Monday. Actually now that I think about it, let's keep it C++.",
+    "expected": "Something I was thinking about was converting the app into C++, but I'm not sure if everybody will agree, and I want the app to be ready by Monday.",
+    "required_verbatim": "C++"
+  },
+  {
+    "id": "reaffirmed_choice_with_new_requirement",
+    "transcript": "Okay, so something I was thinking about was to convert the table into a chair, but I'm not sure if everybody would be able to sit on it. I think I'd rather have it as a chair, and I want it to be ready from Monday.",
+    "expected": "Something I was thinking about was to convert the table into a chair, but I'm not sure if everybody would be able to sit on it, and I want it to be ready from Monday."
+  },
+  {
+    "id": "meaningful_okay",
+    "transcript": "Is it okay to send the draft? Wait for my okay before you send it."
+  },
+  {
+    "id": "revised_delivery_and_packaging_dates",
+    "transcript": "I want to make sure that what we're going to get is a nice process and I want it to be able to deliver on Monday. But then by Tuesday I wanted to package it up. No, actually Monday. No, Tuesday I want it to be delivered and then Wednesday I want it to be packaged up.",
+    "expected": "I want to make sure that what we're going to get is a nice process and I want it to be delivered on Tuesday and then Wednesday I want it to be packaged up."
   }
 ]
