@@ -36,7 +36,6 @@ enum class IndicatorMode : std::uint8_t {
 struct IndicatorState {
     IndicatorMode mode = IndicatorMode::hidden;
     double level = 0.0;                   // recording input level, 0..1
-    std::chrono::milliseconds elapsed{0}; // recording duration
     std::wstring message;                 // success / error / copy_fallback text
     std::wstring action_label;            // error: e.g. L"Open microphone settings"
 };
@@ -57,7 +56,6 @@ struct IndicatorCallbacks {
 
 // Presentation mapping, kept pure for tests.
 IndicatorMode indicator_mode_for_phase(lemonvox::WorkflowPhase phase);
-std::wstring format_elapsed(std::chrono::milliseconds elapsed);
 std::wstring indicator_status_text(const IndicatorState &state);
 // Window title exposed to Narrator and other MSAA/UIA clients.
 std::wstring indicator_accessible_name(const IndicatorState &state);
@@ -80,7 +78,7 @@ public:
 
     void set_state(IndicatorState state);
     // Cheap per-frame recording update; ignored outside IndicatorMode::recording.
-    void set_level(double level, std::chrono::milliseconds elapsed);
+    void set_level(double level);
     const IndicatorState &state() const;
 
     // The anchor is the bar's bottom-center in physical virtual-screen pixels;

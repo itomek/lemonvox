@@ -1356,7 +1356,81 @@ void last_transcription_survives_failures_and_is_replaced_without_being_consumed
     assert(workflow.last_transcription().empty());
 }
 
+void preload_overlaps_recording_and_cleanup_waits_only_for_an_active_load() {
+    for (const bool stop_before_load_finishes : {false, true}) {
+        FakeCapture capture;
+        FakeTransport transport;
+        FakeInsertion insertion;
+        FakeDiagnostics diagnostics;
+        WorkflowCore workflow(capture, transport, insertion, diagnostics);
+        auto config = valid_config();
+        config.preferences.cleanup_backend = LV_CLEANUP_BACKEND_LEMONADE;
+        const auto operation = workflow.start(config);
+        assert(transport.pending.empty());
+        capture.complete_start(0, {});
+        assert(workflow.phase() == WorkflowPhase::recording && transport.pending.size() == 1);
+        transport.complete(0, successful_inventory());
+        const auto &load = transport.pending.at(1);
+        assert(load.operation != operation && load.request.method == HttpMethod::post);
+        assert(load.request.url == "http://127.0.0.1:13305/v1/load");
+        assert(std::string(load.request.body.begin(), load.request.body.end()) == R"({"model_name":"cleanup"})");
+        if (!stop_before_load_finishes) transport.complete(1, successful_response("{}"));
+        assert(workflow.stop("fixture"));
+        capture.complete_stop(0, {AdapterError::none, {'R','I','F','F'}});
+        transport.complete(2, successful_inventory());
+        transport.complete(3, successful_response(R"({"text":"hello"})"));
+        assert(workflow.phase() == WorkflowPhase::cleaning);
+        if (stop_before_load_finishes) {
+            assert(transport.pending.size() == 4);
+            transport.complete(1, {AdapterError::unavailable, 0, {}});
+        }
+        assert(transport.pending.size() == 5);
+        assert(transport.pending.back().request.url == "http://127.0.0.1:13305/v1/chat/completions");
+    }
+}
+
+void warmup_skips_ineligible_models_and_ignores_late_completions() {
+    FakeCapture capture;
+    FakeTransport transport;
+    FakeInsertion insertion;
+    FakeDiagnostics diagnostics;
+    WorkflowCore workflow(capture, transport, insertion, diagnostics);
+    auto config = valid_config();
+    config.preferences.cleanup_backend = LV_CLEANUP_BACKEND_LEMONADE;
+    for (const char *inventory : {
+        R"({"data":[{"id":"cleanup","recipe":"llamacpp","downloaded":false}]})",
+        R"({"data":[{"id":"cleanup","recipe":"llamacpp","downloaded":true,"loaded":true}]})",
+        R"({"data":[{"id":"cleanup","recipe":"cloud","cloud_provider":"remote","labels":["chat"]}]})",
+        R"({"data":[{"id":"other","recipe":"llamacpp","downloaded":true}]})",
+        R"({"data":[{"id":"cleanup","recipe":"whispercpp","downloaded":true}]})",
+        "invalid JSON"}) {
+        start_recording(workflow, capture, config);
+        const auto count = transport.pending.size();
+        transport.complete(count - 1, successful_response(inventory));
+        assert(transport.pending.size() == count && workflow.phase() == WorkflowPhase::recording);
+        workflow.cancel();
+    }
+
+    start_recording(workflow, capture, config);
+    const auto probe = transport.pending.size() - 1;
+    assert(workflow.stop("fixture"));
+    assert(transport.canceled.back() == transport.pending[probe].operation);
+    transport.complete(probe, successful_inventory());
+    assert(transport.pending.size() == probe + 1);
+    workflow.cancel();
+
+    start_recording(workflow, capture, config);
+    transport.complete(probe + 1, successful_inventory());
+    const auto load = transport.pending.size() - 1;
+    workflow.cancel();
+    start_recording(workflow, capture, config);
+    transport.complete(load, successful_response("{}"));
+    assert(workflow.phase() == WorkflowPhase::recording && transport.pending.size() == load + 2);
+}
+
 int main() {
+    preload_overlaps_recording_and_cleanup_waits_only_for_an_active_load();
+    warmup_skips_ineligible_models_and_ignores_late_completions();
     start_opens_microphone_without_contacting_server();
     last_transcription_survives_failures_and_is_replaced_without_being_consumed();
     cleanup_telemetry_is_numeric_once_and_ignores_stale_results();

@@ -217,11 +217,13 @@ void recording_starts_before_checking_server_availability() {
     h.transport.network_down = true;
     h.controller.toggle();
     h.wait_for_phase(WorkflowPhase::recording);
-    assert(!h.failed && h.transport.paths.empty());
+    assert(!h.failed && h.transport.paths.size() == 1);
+    assert(h.transport.paths.front() == std::string(kDefaultEndpoint) + "/models");
     h.controller.toggle();
     pump_until(h.failed);
     assert(h.failed && h.failure.text.find(L"Server unavailable") == 0);
-    assert(h.capture.stops == 1 && h.transport.paths.size() == 1);
+    assert(h.capture.stops == 1 && h.transport.paths.size() == 2);
+    assert(h.transport.paths.back() == std::string(kDefaultEndpoint) + "/models");
 }
 
 void request_timeout_does_not_claim_server_is_unavailable() {

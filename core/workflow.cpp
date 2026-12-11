@@ -85,6 +85,7 @@ bool WorkflowCore::stop(std::string multipart_boundary) {
 
     const auto operation = active_operation_;
     multipart_boundary_ = std::move(multipart_boundary);
+    cancel_warmup_request(warmup_probe_);
     set_phase(operation, WorkflowPhase::transcribing);
     if (active_operation_ != operation || shutting_down_) return false;
     request_capture_stop(operation);
@@ -217,7 +218,37 @@ void WorkflowCore::request_capture_start(OperationId operation) {
         }
         diagnostics_.record({DiagnosticEvent::recording_started, AdapterError::none, 0});
         set_phase(completed, WorkflowPhase::recording);
+        if (active_operation_ == completed && phase_ == WorkflowPhase::recording)
+            warm_cleanup_model(completed);
     });
+}
+
+void WorkflowCore::warm_cleanup_model(OperationId operation) {
+    if (protocol_config_.cleanup_backend != LV_CLEANUP_BACKEND_LEMONADE) return;
+    TransportRequest probe;
+    if (Protocol::make_models_request(protocol_config_, probe) != LV_PROTOCOL_OK) return;
+    probe.timeout_ms = 3000;
+    warmup_probe_ = next_operation_++;
+    transport_.send(warmup_probe_, std::move(probe), [this, operation](OperationId id, TransportResponse response) {
+        if (active_operation_ != operation || id != warmup_probe_) return;
+        warmup_probe_ = 0;
+        if (response.error != AdapterError::none || response.status < 200 || response.status >= 300) return;
+        TransportRequest load;
+        if (Protocol::make_cleanup_load_request(protocol_config_, response.bytes, load) != LV_PROTOCOL_OK) return;
+        load.timeout_ms = 15000;
+        warmup_load_ = next_operation_++;
+        transport_.send(warmup_load_, std::move(load), [this, operation](OperationId load_id, TransportResponse) {
+            if (active_operation_ != operation || load_id != warmup_load_) return;
+            warmup_load_ = 0;
+            // Inference is authoritative, including when a speculative load fails.
+            if (auto pending = std::exchange(deferred_cleanup_, std::nullopt))
+                send_cleanup(operation, std::move(*pending));
+        });
+    });
+}
+
+void WorkflowCore::cancel_warmup_request(OperationId &request) {
+    if (request != 0) transport_.cancel(std::exchange(request, 0));
 }
 
 void WorkflowCore::request_capture_stop(OperationId operation) {
@@ -288,7 +319,14 @@ void WorkflowCore::request_cleanup(OperationId operation, TransportRequest reque
     diagnostics_.record({DiagnosticEvent::cleanup_started, AdapterError::none, 0});
     set_phase(operation, WorkflowPhase::cleaning);
     if (active_operation_ != operation || shutting_down_) return;
+    if (warmup_load_ != 0) {
+        deferred_cleanup_ = std::move(request);
+        return;
+    }
+    send_cleanup(operation, std::move(request));
+}
 
+void WorkflowCore::send_cleanup(OperationId operation, TransportRequest request) {
     const auto step = begin_step(Step::cleanup);
     const auto started = std::chrono::steady_clock::now();
     transport_.send(operation, std::move(request), [this, step, started](OperationId completed, TransportResponse response) {
@@ -486,6 +524,9 @@ void WorkflowCore::fail_adapter(OperationId operation, AdapterError error) {
 
 void WorkflowCore::invalidate_active() {
     active_operation_ = 0;
+    cancel_warmup_request(warmup_probe_);
+    cancel_warmup_request(warmup_load_);
+    deferred_cleanup_.reset();
     pending_step_ = 0;
     step_ = Step::none;
     original_target_ = {};

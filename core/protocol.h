@@ -296,6 +296,8 @@ struct ModelInstallProgress {
 
 class Protocol {
 public:
+    static LVProtocolStatus make_cleanup_load_request(const ProtocolConfiguration &config,
+        const std::vector<std::uint8_t> &models, TransportRequest &request);
     static LVProtocolStatus make_catalog_request(const ProtocolConfiguration &config, TransportRequest &request);
     static LVProtocolStatus make_downloads_request(const ProtocolConfiguration &config, TransportRequest &request);
     static LVProtocolStatus make_cancel_install_request(const ProtocolConfiguration &config,

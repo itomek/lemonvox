@@ -3,6 +3,7 @@ import GLib from 'gi://GLib';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {Spinner} from 'resource:///org/gnome/shell/ui/animation.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
@@ -28,9 +29,9 @@ function displayText(snapshot) {
     return snapshot.message?.trim() || stateLabel(state);
 }
 
-function semanticButton(label, accessibleName, handler) {
+function semanticButton(content, accessibleName, handler) {
     const button = new St.Button({
-        label,
+        ...(typeof content === 'string' ? {label: content} : {child: content}),
         can_focus: false,
         reactive: true,
         track_hover: true,
@@ -70,11 +71,17 @@ export class SpeechBar {
             accessible_name: 'LemonVox dictation controls',
         });
         this._label = new St.Label({style_class: 'lemonvox-status', y_align: Clutter.ActorAlign.CENTER});
-        this._stop = semanticButton('Stop', 'Stop recording', () => this._actions.stop());
-        this._cancel = semanticButton('×', 'Cancel dictation', () => this._actions.cancel());
+        this._microphone = new St.Icon({icon_name: 'audio-input-microphone-symbolic', icon_size: 16});
+        this._spinner = new Spinner(16, {hideOnStop: true});
+        this._stop = semanticButton(new St.Icon({icon_name: 'media-playback-stop-symbolic', icon_size: 16}),
+            'Stop recording', () => this._actions.stop());
+        this._cancel = semanticButton(new St.Icon({icon_name: 'window-close-symbolic', icon_size: 16}),
+            'Cancel dictation', () => this._actions.cancel());
         this._copy = semanticButton('Copy', 'Copy result', () => copyResult(this._snapshot, this._actions.clearResult));
         this._settings = semanticButton('Settings', 'Open LemonVox settings', () => this._actions.settings());
         this.actor.add_child(this._label);
+        this.actor.add_child(this._microphone);
+        this.actor.add_child(this._spinner);
         this.actor.add_child(this._stop);
         this.actor.add_child(this._cancel);
         this.actor.add_child(this._copy);
@@ -90,6 +97,17 @@ export class SpeechBar {
         this._snapshot = snapshot;
         const state = normalizeBackendState(snapshot.state);
         const model = barModel(state, snapshot.result, snapshot.error);
+        const active = activeState(state);
+        this._microphone.visible = state === 'preparing' || state === 'recording';
+        this._microphone.accessible_name = stateLabel(state);
+        if (active && !this._microphone.visible) {
+            this._spinner.accessible_name = stateLabel(state);
+            if (!this._spinner.visible)
+                this._spinner.play();
+        } else {
+            this._spinner.stop();
+        }
+        this._label.visible = !active || snapshot.error;
         this._label.text = displayText(snapshot);
         this._stop.visible = model.showStop;
         this._cancel.visible = model.showCancel || model.showDismiss;
@@ -98,7 +116,7 @@ export class SpeechBar {
         this._settings.visible = model.showSettings;
         applySemanticPalette(this.actor, this._label,
             [this._stop, this._cancel, this._copy, this._settings], snapshot.palette);
-        this.actor.visible = activeState(state) || model.showCopy || model.showDismiss;
+        this.actor.visible = active || model.showCopy || model.showDismiss;
         if (this._positionSource) {
             GLib.source_remove(this._positionSource);
             this._positionSource = 0;

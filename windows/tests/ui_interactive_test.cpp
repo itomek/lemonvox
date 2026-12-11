@@ -212,7 +212,7 @@ int main() {
         indicator.set_state(state);
         if (state.mode == IndicatorMode::recording) {
             for (int frame = 0; frame < 10; ++frame) {
-                indicator.set_level(frame / 10.0, std::chrono::milliseconds(frame * 100));
+                indicator.set_level(frame / 10.0);
                 pump_for(30ms);
             }
         }

@@ -154,7 +154,6 @@ private:
     std::function<void()> open_settings_signal_;
     HWND signal_window_ = nullptr;
     FailureAction pending_action_ = FailureAction::none;
-    std::chrono::steady_clock::time_point recording_started_{};
     ui::TrayActivity activity_ = ui::TrayActivity::idle;
     std::wstring tray_detail_;
     bool quitting_ = false;
@@ -240,7 +239,6 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
     events.inserted = [this] {
         ui::IndicatorState state;
         state.mode = ui::IndicatorMode::success;
-        state.message = L"Inserted";
         indicator_->set_state(state);
         refresh_tray();
     };
@@ -258,8 +256,7 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
         std::move(events), [this] { return capture_problem(capture_->last_failure_reason()); });
     capture_->set_level_callback([this](float level) {
         if (controller_->phase() != WorkflowPhase::recording) return;
-        indicator_->set_level(level, std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - recording_started_));
+        indicator_->set_level(level);
     });
     capture_->set_failure_callback([this](OperationId, CaptureFailureReason) { controller_->capture_failed(); });
 
@@ -402,7 +399,6 @@ void App::apply_trigger_at_launch() {
 void App::on_phase(WorkflowPhase phase) {
     ui::IndicatorState state;
     state.mode = ui::indicator_mode_for_phase(phase);
-    if (phase == WorkflowPhase::recording) recording_started_ = std::chrono::steady_clock::now();
     if (phase == WorkflowPhase::idle) {
         // Terminal callbacks (inserted/fallback/failed) set the final state.
         activity_ = ui::TrayActivity::idle;

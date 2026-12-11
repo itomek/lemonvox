@@ -7,7 +7,6 @@
 #include <windowsx.h>
 
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 
 namespace lemonvox::win::ui {
@@ -20,7 +19,7 @@ constexpr UINT kAnimationIntervalMs = 80;
 constexpr int kMaxMessageLines = 4;
 
 bool is_processing(IndicatorMode mode) {
-    return mode == IndicatorMode::preparing || mode == IndicatorMode::transcribing || mode == IndicatorMode::cleaning ||
+    return mode == IndicatorMode::transcribing || mode == IndicatorMode::cleaning ||
            mode == IndicatorMode::inserting;
 }
 
@@ -90,31 +89,21 @@ IndicatorMode indicator_mode_for_phase(lemonvox::WorkflowPhase phase) {
     case lemonvox::WorkflowPhase::transcribing: return IndicatorMode::transcribing;
     case lemonvox::WorkflowPhase::cleaning: return IndicatorMode::cleaning;
     case lemonvox::WorkflowPhase::inserting: return IndicatorMode::inserting;
-    case lemonvox::WorkflowPhase::preparing: // Wait for the microphone before showing the indicator.
+    case lemonvox::WorkflowPhase::preparing: return IndicatorMode::preparing;
     case lemonvox::WorkflowPhase::idle: break;
     }
     return IndicatorMode::hidden;
 }
 
-std::wstring format_elapsed(std::chrono::milliseconds elapsed) {
-    const long long total = elapsed.count() < 0 ? 0 : elapsed.count() / 1000;
-    wchar_t buffer[32];
-    if (total >= 3600)
-        std::swprintf(buffer, 32, L"%lld:%02lld:%02lld", total / 3600, (total / 60) % 60, total % 60);
-    else
-        std::swprintf(buffer, 32, L"%lld:%02lld", total / 60, total % 60);
-    return buffer;
-}
-
 std::wstring indicator_status_text(const IndicatorState &state) {
     switch (state.mode) {
-    case IndicatorMode::hidden: return L"";
-    case IndicatorMode::preparing: return L"Preparing\u2026";
-    case IndicatorMode::recording: return L"Listening  " + format_elapsed(state.elapsed);
-    case IndicatorMode::transcribing: return L"Transcribing\u2026";
-    case IndicatorMode::cleaning: return L"Cleaning up\u2026";
-    case IndicatorMode::inserting: return L"Pasting\u2026";
-    case IndicatorMode::success: return state.message.empty() ? L"Inserted" : state.message;
+    case IndicatorMode::hidden:
+    case IndicatorMode::preparing:
+    case IndicatorMode::recording:
+    case IndicatorMode::transcribing:
+    case IndicatorMode::cleaning:
+    case IndicatorMode::inserting: return L"";
+    case IndicatorMode::success: return state.message;
     case IndicatorMode::notice: return state.message;
     case IndicatorMode::error: return state.message.empty() ? L"Dictation failed." : state.message;
     case IndicatorMode::copy_fallback:
@@ -126,7 +115,12 @@ std::wstring indicator_status_text(const IndicatorState &state) {
 std::wstring indicator_accessible_name(const IndicatorState &state) {
     switch (state.mode) {
     case IndicatorMode::hidden: return L"LemonVox";
+    case IndicatorMode::preparing: return L"LemonVox: Starting microphone";
     case IndicatorMode::recording: return L"LemonVox: Listening";
+    case IndicatorMode::transcribing: return L"LemonVox: Transcribing";
+    case IndicatorMode::cleaning: return L"LemonVox: Cleaning up";
+    case IndicatorMode::inserting: return L"LemonVox: Pasting";
+    case IndicatorMode::success: return state.message.empty() ? L"LemonVox: Inserted" : L"LemonVox: " + state.message;
     case IndicatorMode::error: return L"LemonVox error: " + indicator_status_text(state);
     case IndicatorMode::copy_fallback:
         return L"LemonVox: " + indicator_status_text(state) + L" Copy is also available from the tray menu.";
@@ -221,29 +215,23 @@ Layout IndicatorWindow::Impl::compute_layout(float k) const {
     out.label = indicator_status_text(state);
     const auto ids = indicator_buttons(state);
     if (!is_message(state.mode)) {
-        const float width = 240 * k, height = 44 * k;
+        const float width = (out.label.empty() ? 128 : 240) * k, height = 44 * k;
         out.width = static_cast<int>(std::ceil(width));
         out.height = static_cast<int>(std::ceil(height));
         out.radius = 22 * k;
-        float text_left = 44 * k;
-        float text_right = width - 14 * k;
         for (const IndicatorButton id : ids) {
             const RectF rect = id == IndicatorButton::stop ? RectF(width - 38 * k, 6 * k, 32 * k, 32 * k)
                                                            : RectF(6 * k, 6 * k, 32 * k, 32 * k);
             out.buttons.push_back({id, rect, indicator_button_label(id, state), true, false});
         }
-        if (state.mode == IndicatorMode::recording) {
-            out.meter = RectF(46 * k, 8 * k, 43 * k, 28 * k);
-            text_left = 98 * k;
-            text_right = width - 44 * k;
+        if (state.mode == IndicatorMode::preparing || state.mode == IndicatorMode::recording) {
+            out.meter = RectF((width - 40 * k) / 2, 8 * k, 40 * k, 28 * k);
         } else if (is_processing(state.mode)) {
-            const float x = ids.empty() ? 14 * k : 48 * k;
-            out.spinner = RectF(x, 12 * k, 20 * k, 20 * k);
-            text_left = x + 30 * k;
+            out.spinner = RectF(width / 2 - 10 * k, 12 * k, 20 * k, 20 * k);
         } else {
-            out.mark = RectF(14 * k, 12 * k, 20 * k, 20 * k);
+            out.mark = RectF(out.label.empty() ? width / 2 - 10 * k : 14 * k, 12 * k, 20 * k, 20 * k);
+            out.text = RectF(44 * k, 0, width - 58 * k, height);
         }
-        out.text = RectF(text_left, 0, text_right - text_left, height);
         return out;
     }
 
@@ -390,6 +378,7 @@ void IndicatorWindow::Impl::paint(Gdiplus::Graphics &g) const {
         g.DrawLines(&pen, check, 3);
     }
 
+    if (layout.label.empty()) return;
     const bool message = is_message(state.mode);
     const auto font = make_font(13 * k, !message);
     Gdiplus::StringFormat format;
@@ -692,11 +681,10 @@ void IndicatorWindow::set_state(IndicatorState state) {
         NotifyWinEvent(EVENT_SYSTEM_ALERT, impl.hwnd, OBJID_WINDOW, CHILDID_SELF);
 }
 
-void IndicatorWindow::set_level(double level, std::chrono::milliseconds elapsed) {
+void IndicatorWindow::set_level(double level) {
     Impl &impl = *impl_;
     if (impl.state.mode != IndicatorMode::recording) return;
     impl.state.level = std::clamp(level, 0.0, 1.0);
-    impl.state.elapsed = elapsed;
     if (!reduced_motion()) impl.tick += 0.35f;
     impl.render(false);
 }
