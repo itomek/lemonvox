@@ -1,16 +1,16 @@
 Package: lemonvox
 Architecture: amd64
-Version: 0.2.5
+Version: 0.2.6
 Priority: optional
 Section: utils
 Maintainer: LemonVox contributors <noreply@invalid>
 Depends: libc6 (>= 2.38), libstdc++6 (>= 13), libgcc-s1 (>= 12), libglib2.0-0t64 (>= 2.80), libadwaita-1-0 (>= 1.5), libgtk-4-1 (>= 4.14), libsoup-3.0-0 (>= 3.4), libgstreamer1.0-0 (>= 1.24), libgstreamer-plugins-base1.0-0 (>= 1.24), gstreamer1.0-pulseaudio, gstreamer1.0-plugins-good, pipewire-pulse, gnome-shell (>= 46), gsettings-desktop-schemas
-Filename: pool/main/l/lemonvox/lemonvox_0.2.5_amd64.deb
-Size: 341694
-MD5sum: 16795847f15d93ee728bbc72c1353964
-SHA1: dc3087acc22f962ada7fe94980e07961049f2ff8
-SHA256: b9bf9045424d2897b9233d1e0b7a43a65c76d668fa2bacb65100eef65c2a3555
-SHA512: bf8558c83e519c8d291cc6d96e9aec12956d7df07839b3bb7819bceb2b2809f9ef409d4cc91a4e65a4c7218b205759913a38c6a001cb3b2a356226a25f7d5745
+Filename: pool/main/l/lemonvox/lemonvox_0.2.6_amd64.deb
+Size: 346064
+MD5sum: 316feb998923a02f2533a081e397d218
+SHA1: 3f815d06539d62f8e85f5d210769786e4a1b73ca
+SHA256: f59be3ad2ee79caf952d219df06767eaa9492a42465454b5afffff0ea254fb9b
+SHA512: 022035fb1c71fc0a75436ff631f89aa3606831c4463a0a9c72b64b232f005ed3d4b11942e4caf34f60cd74cd0f300fe36f7a2c166838ed117eb9d5fd5ca37db9
 Homepage: https://github.com/itomek/lemonvox
 Description: Local-first desktop dictation for Ubuntu GNOME Wayland
  Requires Lemonade or another OpenAI-compatible server installed
