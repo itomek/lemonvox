@@ -28,6 +28,8 @@ struct InsertionOptions {
     // How long the pasted text stays on the clipboard before the previous
     // content is restored. There is no cross-process paste acknowledgement.
     DWORD restore_delay_ms = 600;
+    // Called on the worker after successful Ctrl+V dispatch, before clipboard restoration.
+    std::function<void()> paste_dispatched;
     // Test hooks, invoked on the insertion worker thread.
     std::function<void(OperationId)> insert_started;
     // Called immediately before SendInput; returning false refuses the paste.
