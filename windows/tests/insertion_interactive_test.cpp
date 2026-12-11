@@ -8,7 +8,6 @@
 #include "insertion/clipboard.h"
 #include "insertion/win_insertion.h"
 #include "support/interactive_lock.h"
-
 #include <windows.h>
 #include <richedit.h>
 
@@ -35,6 +34,11 @@ std::atomic<int> g_sends{0};
 std::atomic<bool> g_foreign_foreground{false};
 HANDLE g_gate = nullptr;
 std::atomic<bool> g_gate_armed{false};
+HWND g_unknown = nullptr;
+int g_plain_pastes = 0;
+int g_uia_queries = 0;
+bool g_cancel_before_send = false;
+WinInsertion *g_insertion = nullptr;
 
 void restore_saved_clipboard() {
     if (!g_saved_clipboard) return;
@@ -84,6 +88,16 @@ void pump_until(Predicate done, DWORD timeout = 15000) {
 }
 
 LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_GETOBJECT) ++g_uia_queries;
+    if (message == WM_KEYDOWN && wparam == 'V' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+        ++g_plain_pastes;
+        if (window == g_unknown) {
+            std::wstring text;
+            CHECK(read_clipboard_text(text));
+            SetWindowTextW(window, text.c_str());
+        }
+        return 0;
+    }
     return DefWindowProcW(window, message, wparam, lparam);
 }
 
@@ -211,6 +225,7 @@ struct Harness {
         });
         if (cancel_while_queued) {
             insertion.cancel(operation);
+            CHECK(insertion.clipboard_busy());
             SetEvent(g_gate);
         }
         pump_until([&] { return calls != 0; });
@@ -255,17 +270,20 @@ void run() {
     UiThreadExecutor executor;
     InsertionOptions options;
     options.insert_started = [](OperationId) {
+        CHECK(g_insertion->clipboard_busy());
         if (g_gate_armed.exchange(false)) WaitForSingleObject(g_gate, 10000);
     };
     options.before_send = [] {
         ++g_sends;
-        if (GetForegroundWindow() != g_main) {
+        if (GetForegroundWindow() != g_main && GetForegroundWindow() != g_other) {
             g_foreign_foreground = true;
             return false;
         }
+        if (g_cancel_before_send) g_insertion->cancel(10);
         return true;
     };
     WinInsertion insertion(executor, options);
+    g_insertion = &insertion;
     Harness harness{executor, insertion};
     const std::wstring expected = utf8_to_wide(kText);
 
@@ -289,75 +307,82 @@ void run() {
     CHECK(insertion.token_count() == 0);
     std::puts("native edit: inserted once, clipboard restored");
 
-    // Password EDIT: reported secure and never tokenized or typed into.
+    // Password controls are ordinary paste destinations, without inspection.
     focus(password);
     original = harness.capture(2);
-    CHECK(original.error == AdapterError::none);
-    CHECK(original.target.secure && original.target.token.value == 0);
-    current = harness.inspect(2, TargetToken{});
-    CHECK(current.error == AdapterError::none && current.target.secure && current.target.token.value == 0);
-    CHECK(text_of(password).empty());
-    std::puts("password edit: secure, rejected");
+    CHECK(original.error == AdapterError::none && original.target.token.value != 0);
+    CHECK(harness.insert(2, original.target.token) == AdapterError::none);
+    CHECK(text_of(password) == expected);
 
-    // Focus moved to another control between capture and inspect.
+    // Move focus after inspect: the original field must receive nothing more.
     focus(edit);
     original = harness.capture(3);
-    CHECK(original.error == AdapterError::none && original.target.token.value != 0);
-    focus(rich);
     current = harness.inspect(3, original.target.token);
-    CHECK(current.error == AdapterError::none && !current.target.matches_original);
-    CHECK(current.target.token.value != original.target.token.value);
-    CHECK(GetForegroundWindow() == g_main);
-    CHECK(harness.insert(3, original.target.token) == AdapterError::target_changed);
-    CHECK(g_sends == 1);
-    CHECK(text_of(edit) == expected && text_of(rich).empty());
-    std::puts("changed control: not matching, nothing inserted");
+    focus(rich);
+    CHECK(harness.insert(3, current.target.token) == AdapterError::none);
+    CHECK(text_of(edit) == expected && text_of(rich) == expected);
+    CHECK(GetFocus() == rich && GetForegroundWindow() == g_main);
 
-    // Focus moved to another top-level window.
-    bring_to_front(g_main);
-    focus(edit);
+    // Move to another application's window after inspect.
     original = harness.capture(4);
-    CHECK(original.error == AdapterError::none && original.target.token.value != 0);
+    current = harness.inspect(4, original.target.token);
     bring_to_front(g_other);
     SetFocus(other_edit);
-    pump_for(50);
-    current = harness.inspect(4, original.target.token);
-    CHECK(current.error == AdapterError::none && !current.target.matches_original);
-    CHECK(harness.insert(4, original.target.token) == AdapterError::target_changed);
-    CHECK(g_sends == 1);
-    CHECK(text_of(other_edit).empty() && text_of(edit) == expected);
+    CHECK(harness.insert(4, current.target.token) == AdapterError::none);
+    CHECK(text_of(other_edit) == expected);
+    CHECK(GetForegroundWindow() == g_other && GetFocus() == other_edit);
     bring_to_front(g_main);
-    std::puts("changed window: not matching, nothing inserted");
 
-    // RichEdit receives the same text without a newline.
-    focus(rich);
+    // No recognized class, caret or accessibility provider is required.
+    g_unknown = make_child(g_main, window_class.lpszClassName, 0, 5, 10);
+    focus(g_unknown);
     original = harness.capture(5);
-    CHECK(original.error == AdapterError::none && original.target.token.value != 0 && original.target.editable);
     current = harness.inspect(5, original.target.token);
-    CHECK(current.target.matches_original);
-    CHECK(GetForegroundWindow() == g_main);
+    const int queries = g_uia_queries;
     CHECK(harness.insert(5, current.target.token) == AdapterError::none);
-    CHECK(g_sends == 2 && !g_foreign_foreground);
-    pump_for(150);
-    CHECK(text_of(rich) == expected);
-    check_sentinel_clipboard(custom);
-    std::puts("rich edit: inserted once, clipboard restored");
+    CHECK(text_of(g_unknown) == expected && g_plain_pastes == 1);
+    CHECK(g_uia_queries == queries && GetFocus() == g_unknown);
 
-    // Cancellation before insert inserts nothing.
-    SetWindowTextW(edit, L"");
-    focus(edit);
+    // No text field selected: dispatch normally and accept the window's outcome.
+    SetFocus(g_main);
     original = harness.capture(6);
-    CHECK(original.error == AdapterError::none && original.target.token.value != 0);
-    CHECK(harness.insert(6, original.target.token, true) == AdapterError::canceled);
+    current = harness.inspect(6, original.target.token);
+    CHECK(harness.insert(6, current.target.token) == AdapterError::none);
+    CHECK(g_plain_pastes == 2 && GetFocus() == g_main);
+    check_sentinel_clipboard(custom);
+
+    // Queued and late cancellation must suppress dispatch.
+    focus(edit);
+    SetWindowTextW(edit, L"");
     original = harness.capture(7);
-    CHECK(original.error == AdapterError::none && original.target.token.value != 0);
-    insertion.cancel(7);
-    CHECK(harness.insert(7, original.target.token) == AdapterError::canceled);
-    pump_for(150);
-    CHECK(g_sends == 2);
+    const int sends = g_sends;
+    CHECK(harness.insert(7, original.target.token, true) == AdapterError::canceled);
+    original = harness.capture(8);
+    insertion.cancel(8);
+    CHECK(harness.insert(8, original.target.token) == AdapterError::canceled);
+    CHECK(g_sends == sends && text_of(edit).empty());
+
+    // A failed dispatch gate offers Copy rather than reporting a field failure.
+    InsertionOptions unavailable_options;
+    unavailable_options.before_send = [] { return false; };
+    WinInsertion unavailable(executor, unavailable_options);
+    Harness blocked{executor, unavailable};
+    original = blocked.capture(9);
+    CHECK(blocked.insert(9, original.target.token) == AdapterError::insertion_unavailable);
     CHECK(text_of(edit).empty());
     check_sentinel_clipboard(custom);
-    std::puts("cancel: nothing inserted, clipboard untouched");
+    unavailable.shutdown();
+
+    // Cancellation in the final pre-dispatch callback still wins.
+    original = harness.capture(10);
+    g_cancel_before_send = true;
+    CHECK(harness.insert(10, original.target.token) == AdapterError::canceled);
+    CHECK(!insertion.clipboard_busy());
+    g_cancel_before_send = false;
+    CHECK(text_of(edit).empty());
+    check_sentinel_clipboard(custom);
+    CHECK(!g_foreign_foreground);
+    DestroyWindow(g_unknown);
 
     insertion.shutdown();
     executor.shutdown();

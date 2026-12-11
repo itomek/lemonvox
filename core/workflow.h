@@ -81,15 +81,15 @@ public:
     void shutdown();
     WorkflowPhase phase() const;
     bool is_shutdown() const;
+    // Process-local recovery text; reading never consumes it. Serialized executor only.
+    const std::string &last_transcription() const;
 
 private:
     enum class Step : std::uint8_t {
         none,
         original_target,
-        first_models,
         capture_start,
         capture_stop,
-        second_models,
         transcription,
         cleanup,
         inspect_target,
@@ -100,7 +100,10 @@ private:
     bool consume(OperationId operation, std::uint64_t step, Step expected);
     std::uint64_t begin_step(Step step);
     void request_original_target(OperationId operation);
-    void request_models(OperationId operation, Step gate);
+    void request_models(OperationId operation);
+    enum class Readiness { idle, checking, loading, ready };
+    void send_readiness_request(OperationId operation, Readiness stage, TransportRequest request);
+    void transcribe_if_ready(OperationId operation);
     void request_capture_start(OperationId operation);
     void request_capture_stop(OperationId operation);
     void request_transcription(OperationId operation);
@@ -127,8 +130,10 @@ private:
     TargetToken original_target_;
     WorkflowFallbackReason original_fallback_reason_ = WorkflowFallbackReason::target_unavailable;
     std::vector<std::uint8_t> audio_;
+    Readiness readiness_ = Readiness::idle;
     std::string multipart_boundary_;
     std::string result_text_;
+    std::string last_transcription_;
     WorkflowPhase phase_ = WorkflowPhase::idle;
     OperationId next_operation_ = 1;
     OperationId active_operation_ = 0;

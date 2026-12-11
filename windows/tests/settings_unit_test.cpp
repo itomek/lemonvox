@@ -36,10 +36,21 @@ static void model_choices_filter_sort_and_label() {
     CHECK(asr.selected == 2);
     const auto cleanup = build_model_choices(sample_models(), ModelRole::cleanup, "", true);
     CHECK((cleanup.ids == std::vector<std::string>{"both", "gpt-x", "llama"}));
-    CHECK(cleanup.labels[1] == L"gpt-x (remote via Lemonade)");
-    CHECK(cleanup.labels[2] == L"llama");
+    CHECK(cleanup.labels[1] == L"gpt-x (remote via server)");
+    CHECK(cleanup.labels[2] == L"llama (installed)");
     CHECK(cleanup.selected == -1);
-    CHECK(model_label({"m\xC3\xA9", false, true, true}) == L"m\u00E9 (remote via Lemonade)");
+    CHECK(model_label({"m\xC3\xA9", false, true, true}) == L"m\u00E9 (remote via server)");
+}
+
+static void model_setup_labels() {
+    SettingsModelOption absent{"Whisper-Base", true, false, false, false, false};
+    CHECK(model_label(absent) == L"Whisper-Base (not installed)");
+    absent.installed = true;
+    CHECK(model_label(absent) == L"Whisper-Base (installed)");
+    absent.loaded_known = true;
+    CHECK(model_label(absent) == L"Whisper-Base (installed; not loaded)");
+    absent.loaded = true;
+    CHECK(model_label(absent) == L"Whisper-Base (loaded)");
 }
 
 static void model_choices_preserve_selection() {
@@ -78,11 +89,11 @@ static TriggerBinding combo(std::uint32_t modifiers, std::uint32_t vk) {
 
 static void trigger_choices() {
     auto choices = build_trigger_choices(default_trigger());
-    CHECK(choices.items.size() == 4);
+    CHECK(choices.items.size() == 16);
     CHECK(choices.items[0].label == L"Alt twice");
     CHECK(choices.items[1].label == L"Ctrl twice");
     CHECK(choices.items[2].label == L"Shift twice");
-    CHECK(choices.items[3].custom && choices.items[3].label == L"Custom shortcut\u2026");
+    CHECK(choices.items.back().custom && choices.items.back().label == L"Custom shortcut\u2026");
     CHECK(choices.selected == 0);
 
     TriggerBinding ctrl = default_trigger();
@@ -90,14 +101,14 @@ static void trigger_choices() {
     CHECK(build_trigger_choices(ctrl).selected == 1);
 
     choices = build_trigger_choices(combo(MOD_CONTROL | MOD_SHIFT, VK_SPACE));
-    CHECK(choices.items.size() == 5);
-    CHECK(choices.selected == 3);
-    CHECK(choices.items[3].label == L"Ctrl+Shift+Space");
+    CHECK(choices.items.size() == 17);
+    CHECK(choices.selected == 15);
+    CHECK(choices.items[15].label == L"Ctrl+Shift+Space");
 
     TriggerBinding left_alt = default_trigger();
     left_alt.tap_side = LV_KEY_SIDE_LEFT;
     choices = build_trigger_choices(left_alt);
-    CHECK(choices.selected == 3 && choices.items[3].label == L"Left Alt twice");
+    CHECK(choices.selected == 15 && choices.items[15].label == L"Left Alt twice");
 
     // An invalid stored binding falls back to the default rather than showing garbage.
     CHECK(build_trigger_choices(combo(MOD_SHIFT, 'K')).selected == 0);
@@ -158,14 +169,17 @@ static void endpoint_validation() {
     CHECK(validate_endpoint(L"  http://localhost:13305/v1/  ").empty());
     CHECK(validate_endpoint(L"https://[::1]:8000/api/v1").empty());
     CHECK(validate_endpoint(L"HTTP://LOCALHOST/v1").empty());
-    CHECK(validate_endpoint(L"").find(L"Enter the Lemonade endpoint") == 0);
-    CHECK(validate_endpoint(L"   ").find(L"Enter the Lemonade endpoint") == 0);
-    CHECK(validate_endpoint(L"http://example.com:13305/v1").find(L"loopback") != std::wstring::npos);
-    CHECK(validate_endpoint(L"http://10.0.0.2/v1").find(L"only connects to Lemonade on this PC") != std::wstring::npos);
+    CHECK(validate_endpoint(L"").find(L"Enter the server endpoint") == 0);
+    CHECK(validate_endpoint(L"   ").find(L"Enter the server endpoint") == 0);
+    CHECK(validate_endpoint(L"https://inference.example.com/v1").empty());
+    CHECK(validate_endpoint(L"http://192.168.1.231:13305/api/v1").empty());
+    CHECK(validate_endpoint(L"http://10.0.0.2/v1").empty());
+    CHECK(validate_endpoint(L"http://[fd00::2]:13305/api/v1").empty());
     for (const wchar_t *bad : {L"127.0.0.1:13305/v1", L"ftp://127.0.0.1/v1", L"http://127.0.0.1:13305/v2",
              L"http://127.0.0.1:13305", L"http://user@127.0.0.1/v1", L"http://127.0.0.1/v1?x=1",
              L"http://127.0.0.1/v1#frag", L"http://127.0.0.1:abc/v1", L"http://127.0.0.1:99999/v1",
-             L"http://127.0.0.1:/v1", L"http://[::1/v1"}) {
+             L"http://127.0.0.1:/v1", L"http://[::1/v1", L"http:///v1", L"http://bad host/v1", L"http://[zz::2]/v1",
+             L"http://[:::]/v1", L"http://[1:2:3]/v1"}) {
         CHECK(validate_endpoint(bad).find(L"Enter an endpoint like") == 0);
     }
     CHECK(validate_prompt(L"  \r\n ").find(L"Enter a cleanup prompt") == 0);
@@ -180,19 +194,19 @@ static void newline_conversion() {
 
 static void status_text() {
     const std::wstring endpoint = L"http://127.0.0.1:13305/v1";
-    CHECK(loading_status().text == L"Loading models from Lemonade\u2026" && !loading_status().error);
+    CHECK(loading_status().text == L"Loading models from server\u2026" && !loading_status().error);
     SettingsCatalogResult result;
     result.status = SettingsCatalogResult::Status::network;
     auto status = catalog_status(result, endpoint);
     CHECK(status.error);
-    CHECK(status.text == L"Lemonade unavailable at http://127.0.0.1:13305/v1 \u2014 start Lemonade and press Refresh models.");
+    CHECK(status.text == L"Server unavailable at http://127.0.0.1:13305/v1 \u2014 start your server and press Refresh models.");
     result.status = SettingsCatalogResult::Status::http;
     result.message = L"HTTP 500";
     CHECK(catalog_status(result, endpoint).text.find(L"(HTTP 500)") != std::wstring::npos);
     result.status = SettingsCatalogResult::Status::response;
     CHECK(catalog_status(result, endpoint).error);
     result.status = SettingsCatalogResult::Status::configuration;
-    CHECK(catalog_status(result, endpoint).text.find(L"loopback") != std::wstring::npos);
+    CHECK(catalog_status(result, endpoint).text.find(L"HTTP/HTTPS") != std::wstring::npos);
 
     result.status = SettingsCatalogResult::Status::ok;
     result.message.clear();
@@ -202,9 +216,17 @@ static void status_text() {
     result.models = {{"a", true, false, false}};
     result.message = L"No cleanup model is downloaded.";
     status = catalog_status(result, endpoint);
-    CHECK(status.error && status.text == L"Lemonade offered no cleanup models. No cleanup model is downloaded.");
+    CHECK(status.error && status.text == L"The server offered no cleanup models. No cleanup model is downloaded.");
     result.models.clear();
     CHECK(catalog_status(result, endpoint).text.find(L"no compatible models") != std::wstring::npos);
+}
+
+static void server_health_copy() {
+    CHECK(server_health_text(LV_SERVER_HEALTH_CHECKING).find(L"Checking server") != std::wstring::npos);
+    CHECK(server_health_text(LV_SERVER_HEALTH_CONNECTED).find(L"Server connected") != std::wstring::npos);
+    const auto failed = server_health_text(LV_SERVER_HEALTH_DISCONNECTED);
+    CHECK(failed.find(L"Could not connect") != std::wstring::npos);
+    CHECK(failed.find(L"Lemonade or another compatible OpenAI server") != std::wstring::npos);
 }
 
 static bool overlaps(const RECT &a, const RECT &b) {
@@ -212,31 +234,38 @@ static bool overlaps(const RECT &a, const RECT &b) {
 }
 
 static void layout_scales_without_overlap() {
-    for (const int dpi : {96, 120, 144, 192, 288}) {
-        const int line = MulDiv(16, dpi, 96);
-        const Layout layout = compute_layout(dpi, line, [line](SettingsControl control, int width) {
-            if (width == 0) return line * 5; // button text width
-            return control == SettingsControl::routing_note ? 2 * line : line;
-        });
-        CHECK(layout.client.cx == MulDiv(560, dpi, 96) - 2 * MulDiv(16, dpi, 96) + 2 * MulDiv(16, dpi, 96));
-        CHECK(layout.row_height >= line);
-        const int count = static_cast<int>(SettingsControl::count);
-        for (int i = 0; i < count; ++i) {
-            const RECT &rect = layout.rects[i];
-            CHECK(rect.right > rect.left && rect.bottom > rect.top);
-            CHECK(rect.left >= 0 && rect.top >= 0 && rect.right <= layout.client.cx && rect.bottom <= layout.client.cy);
-            for (int j = i + 1; j < count; ++j) CHECK(!overlaps(rect, layout.rects[j]));
+    for (const bool advanced : {false, true}) {
+        for (const int dpi : {96, 120, 144, 192, 288}) {
+            const int line = MulDiv(16, dpi, 96);
+            const Layout layout = compute_layout(dpi, line, [line](SettingsControl control, int width) {
+                if (width == 0) return line * 5; // button text width
+                if (control == SettingsControl::endpoint_hint) return 3 * line;
+                return control == SettingsControl::routing_note ? 3 * line : line;
+            }, advanced);
+            CHECK(layout.client.cx == MulDiv(560, dpi, 96) - 2 * MulDiv(16, dpi, 96) + 2 * MulDiv(16, dpi, 96));
+            CHECK(layout.row_height >= line);
+            const int count = static_cast<int>(SettingsControl::count);
+            for (int i = 0; i < count; ++i) {
+                const RECT &rect = layout.rects[i];
+                if (!advanced && (i == static_cast<int>(SettingsControl::execution_label)
+                    || i == static_cast<int>(SettingsControl::execution_combo)
+                    || i == static_cast<int>(SettingsControl::routing_note))) continue;
+                CHECK(rect.right > rect.left && rect.bottom > rect.top);
+                CHECK(rect.left >= 0 && rect.top >= 0 && rect.right <= layout.client.cx && rect.bottom <= layout.client.cy);
+                for (int j = i + 1; j < count; ++j) CHECK(!overlaps(rect, layout.rects[j]));
+            }
+            // Every label sits above or beside (never below) the control it names.
+            CHECK(layout.rects[static_cast<int>(SettingsControl::asr_label)].bottom
+                <= layout.rects[static_cast<int>(SettingsControl::asr_combo)].top);
+            if (dpi == 96 && !advanced) CHECK(layout.client.cy < 800);
         }
-        // Every label sits above or beside (never below) the control it names.
-        CHECK(layout.rects[static_cast<int>(SettingsControl::asr_label)].bottom
-            <= layout.rects[static_cast<int>(SettingsControl::asr_combo)].top);
-        if (dpi == 96) CHECK(layout.client.cy < 780);
     }
 }
 
 int main() {
     model_choices_filter_sort_and_label();
     model_choices_preserve_selection();
+    model_setup_labels();
     device_choices();
     trigger_choices();
     recorder_logic();
@@ -244,6 +273,7 @@ int main() {
     endpoint_validation();
     newline_conversion();
     status_text();
+    server_health_copy();
     layout_scales_without_overlap();
     std::puts("settings_unit_test passed");
     return 0;

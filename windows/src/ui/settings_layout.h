@@ -23,7 +23,7 @@ struct ModelChoices {
     int selected = -1; // -1: nothing selected
 };
 
-// "<id>" or "<id> (remote via Lemonade)".
+// "<id>" or "<id> (remote via server)".
 std::wstring model_label(const SettingsModelOption &option);
 // Eligible models sorted by ID. A non-empty `selected` that is missing is kept
 // as "(unavailable) <id>". Before the first load (`loaded` false) only the saved
@@ -72,7 +72,7 @@ extern const wchar_t kRecorderPrompt[];
 
 std::wstring trim(const std::wstring &text);
 // Empty when valid; otherwise a user-facing reason. Mirrors the core rules:
-// http(s), loopback host, no credentials/query/fragment, path ending in /v1.
+// http(s), a valid host, no credentials/query/fragment, path ending in /v1.
 std::wstring validate_endpoint(const std::wstring &endpoint);
 std::wstring validate_prompt(const std::wstring &prompt);
 
@@ -84,6 +84,7 @@ struct StatusText {
     std::wstring text;
     bool error = false;
 };
+std::wstring server_health_text(LVServerHealthStatus status);
 StatusText loading_status();
 StatusText endpoint_changed_status();
 StatusText catalog_status(const SettingsCatalogResult &result, const std::wstring &endpoint);
@@ -97,6 +98,6 @@ struct Layout {
     int row_height = 0;
 };
 using MeasureText = std::function<int(SettingsControl control, int width)>;
-Layout compute_layout(int dpi, int line_height, const MeasureText &measure);
+Layout compute_layout(int dpi, int line_height, const MeasureText &measure, bool advanced = false);
 
 } // namespace lemonvox::win::settings

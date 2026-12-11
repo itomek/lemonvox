@@ -160,6 +160,12 @@ public:
         return CaptureFailureReason::none;
     }
 
+    bool stop_and_reset() override {
+        if (FAILED(client_->Stop())) return false;
+        started_ = false;
+        return SUCCEEDED(client_->Reset());
+    }
+
     CaptureFailureReason read(const PacketSink &sink) override {
         if (watcher_ && watcher_->lost()) return CaptureFailureReason::device_lost;
         for (;;) {

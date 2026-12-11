@@ -1,7 +1,8 @@
-﻿#include "ui/settings_layout.h"
+#include "ui/settings_layout.h"
 
 #include "common/utf.h"
 #include "protocol.h"
+#include "net/endpoint_facts.h"
 
 #include <algorithm>
 #include <cwctype>
@@ -11,7 +12,7 @@ namespace lemonvox::win::settings {
 namespace {
 
 constexpr wchar_t kUnavailablePrefix[] = L"(unavailable) ";
-constexpr wchar_t kRemoteSuffix[] = L" (remote via Lemonade)";
+constexpr wchar_t kRemoteSuffix[] = L" (remote via server)";
 constexpr wchar_t kExampleEndpoint[] = L"http://127.0.0.1:13305/v1";
 
 bool eligible(const SettingsModelOption &option, ModelRole role) {
@@ -39,11 +40,6 @@ std::wstring modifier_prefix(std::uint32_t modifiers) {
     return text;
 }
 
-std::wstring lower(std::wstring text) {
-    for (auto &c : text) c = static_cast<wchar_t>(std::towlower(c));
-    return text;
-}
-
 TriggerBinding double_tap(LVKeyIdentity key) {
     TriggerBinding binding = default_trigger();
     binding.kind = TriggerKind::double_tap;
@@ -59,6 +55,10 @@ const wchar_t kRecorderPrompt[] = L"Press a shortcut (Esc to cancel)";
 std::wstring model_label(const SettingsModelOption &option) {
     std::wstring label = utf8_to_wide(option.id);
     if (option.remote) label += kRemoteSuffix;
+    else if (!option.installed) label += L" (not installed)";
+    else if (option.loaded) label += L" (loaded)";
+    else if (option.loaded_known) label += L" (installed; not loaded)";
+    else label += L" (installed)";
     return label;
 }
 
@@ -118,6 +118,17 @@ TriggerChoices build_trigger_choices(const TriggerBinding &current) {
         choice.label = describe_trigger(choice.binding);
         if (choice.binding == shown) choices.selected = static_cast<int>(choices.items.size());
         choices.items.push_back(choice);
+    }
+    for (const auto key : {LV_KEY_OPTION, LV_KEY_CONTROL, LV_KEY_SHIFT, LV_KEY_COMMAND}) {
+        for (const auto side : {LV_KEY_SIDE_ANY, LV_KEY_SIDE_LEFT, LV_KEY_SIDE_RIGHT}) {
+            TriggerChoice choice;
+            choice.binding = double_tap(key);
+            choice.binding.kind = TriggerKind::single_tap;
+            choice.binding.tap_side = side;
+            choice.label = describe_trigger(choice.binding);
+            if (choice.binding == shown) choices.selected = static_cast<int>(choices.items.size());
+            choices.items.push_back(choice);
+        }
     }
     if (choices.selected < 0) {
         TriggerChoice choice;
@@ -208,72 +219,10 @@ std::wstring trim(const std::wstring &text) {
 
 std::wstring validate_endpoint(const std::wstring &endpoint) {
     const std::wstring text = trim(endpoint);
-    if (text.empty()) return std::wstring(L"Enter the Lemonade endpoint, for example ") + kExampleEndpoint + L".";
+    if (text.empty()) return std::wstring(L"Enter the server endpoint, for example ") + kExampleEndpoint + L".";
     const std::wstring malformed = std::wstring(L"Enter an endpoint like ") + kExampleEndpoint
         + L" (http or https, ending in /v1, without credentials or query).";
-    const size_t scheme_end = text.find(L"://");
-    if (scheme_end == std::wstring::npos) return malformed;
-    const std::wstring scheme = lower(text.substr(0, scheme_end));
-    const std::wstring rest = text.substr(scheme_end + 3);
-    const size_t authority_end = rest.find_first_of(L"/?#");
-    const std::wstring authority = rest.substr(0, authority_end);
-    const std::wstring path_and_more = authority_end == std::wstring::npos ? L"" : rest.substr(authority_end);
-
-    std::wstring host;
-    std::wstring port;
-    bool has_port = false;
-    bool host_ok = true;
-    if (!authority.empty() && authority[0] == L'[') {
-        const size_t close = authority.find(L']');
-        if (close == std::wstring::npos) {
-            host_ok = false;
-        } else {
-            host = authority.substr(0, close + 1);
-            const std::wstring after = authority.substr(close + 1);
-            if (!after.empty()) {
-                host_ok = after[0] == L':';
-                has_port = true;
-                port = after.substr(1);
-            }
-        }
-    } else {
-        const size_t colon = authority.find(L':');
-        host = authority.substr(0, colon);
-        has_port = colon != std::wstring::npos;
-        if (has_port) port = authority.substr(colon + 1);
-    }
-    bool port_ok = true;
-    if (has_port) {
-        port_ok = !port.empty() && port.size() <= 5
-            && std::all_of(port.begin(), port.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; });
-        if (port_ok) {
-            const unsigned long number = std::wcstoul(port.c_str(), nullptr, 10);
-            port_ok = number >= 1 && number <= 65535;
-        }
-    }
-
-    std::wstring path = path_and_more.substr(0, path_and_more.find_first_of(L"?#"));
-    while (!path.empty() && path.back() == L'/') path.pop_back();
-    const size_t slash = path.rfind(L'/');
-    const std::wstring last_segment = slash == std::wstring::npos ? path : path.substr(slash + 1);
-
-    const std::wstring lowered_host = lower(host);
-    const bool loopback = lowered_host == L"127.0.0.1" || lowered_host == L"localhost" || lowered_host == L"[::1]";
-    const std::string canonical = wide_to_utf8(text);
-    LVEndpointFacts facts{};
-    facts.canonical_base_url = {reinterpret_cast<const std::uint8_t *>(canonical.data()), canonical.size()};
-    facts.scheme_allowed = scheme == L"http" || scheme == L"https";
-    facts.host_loopback = loopback;
-    facts.no_userinfo = authority.find(L'@') == std::wstring::npos;
-    facts.no_query_fragment = rest.find_first_of(L"?#") == std::wstring::npos;
-    facts.path_ends_v1 = last_segment == L"v1";
-    if (facts.no_userinfo && host_ok && port_ok && !host.empty() && !loopback) {
-        return std::wstring(L"LemonVox only connects to Lemonade on this PC. Use a loopback endpoint such as ")
-            + kExampleEndpoint + L".";
-    }
-    if (!host_ok || !port_ok || canonical.empty() || lv_protocol_validate_endpoint(&facts) != LV_PROTOCOL_OK) {
-        return malformed;
-    }
+    if (!lemonvox::win::endpoint_is_valid(wide_to_utf8(text))) return malformed;
     return L"";
 }
 
@@ -312,8 +261,18 @@ std::wstring from_edit_newlines(const std::wstring &text) {
     return result;
 }
 
+std::wstring server_health_text(LVServerHealthStatus status) {
+    if (status == LV_SERVER_HEALTH_CONNECTED) {
+        return L"\u25CF Server connected\nConfigured server responded with a compatible model inventory.";
+    }
+    if (status == LV_SERVER_HEALTH_DISCONNECTED) {
+        return L"\u25CF Could not connect\nRequires Lemonade or another compatible OpenAI server, running locally or remotely.";
+    }
+    return L"\u25CF Checking server\nChecking the saved server endpoint.";
+}
+
 StatusText loading_status() {
-    return {L"Loading models from Lemonade\u2026", false};
+    return {L"Loading models from server\u2026", false};
 }
 
 StatusText endpoint_changed_status() {
@@ -332,30 +291,30 @@ StatusText catalog_status(const SettingsCatalogResult &result, const std::wstrin
         }
         const std::wstring detail = result.message.empty() ? L"" : L" " + result.message;
         if (asr == 0 && cleanup == 0) {
-            return {L"Lemonade offered no compatible models. Add models in Lemonade, then press Refresh models."
+            return {L"The server offered no compatible models. Configure compatible model metadata, then press Refresh models."
                 + detail, true};
         }
-        if (asr == 0) return {L"Lemonade offered no transcription models." + detail, true};
-        if (cleanup == 0) return {L"Lemonade offered no cleanup models." + detail, true};
+        if (asr == 0) return {L"The server offered no transcription models." + detail, true};
+        if (cleanup == 0) return {L"The server offered no cleanup models." + detail, true};
         return {std::to_wstring(asr) + (asr == 1 ? L" transcription model and " : L" transcription models and ")
             + std::to_wstring(cleanup) + (cleanup == 1 ? L" cleanup model available." : L" cleanup models available."),
             false};
     }
     case Status::configuration:
-        return {std::wstring(L"Enter a loopback Lemonade endpoint such as ") + kExampleEndpoint + L".", true};
+        return {std::wstring(L"Enter an HTTP/HTTPS server endpoint such as ") + kExampleEndpoint + L".", true};
     case Status::network:
-        return {L"Lemonade unavailable at " + endpoint + L" \u2014 start Lemonade and press Refresh models.", true};
+        return {L"Server unavailable at " + endpoint + L" \u2014 start your server and press Refresh models.", true};
     case Status::http:
-        return {L"Lemonade at " + endpoint + L" returned an error"
+        return {L"Server at " + endpoint + L" returned an error"
             + (result.message.empty() ? L"" : L" (" + result.message + L")") + L". Press Refresh models to try again.",
             true};
     case Status::response:
-        return {L"Lemonade sent an unexpected model list. Update Lemonade or press Refresh models to try again.", true};
+        return {L"The server sent an incompatible model list. Check its model metadata or press Refresh models to try again.", true};
     }
     return {L"", false};
 }
 
-Layout compute_layout(int dpi, int line_height, const MeasureText &measure) {
+Layout compute_layout(int dpi, int line_height, const MeasureText &measure, bool advanced) {
     const auto s = [dpi](int value) { return MulDiv(value, dpi, 96); };
     const auto at = [](Layout &layout, SettingsControl control, int x, int y, int w, int h) {
         layout.rects[static_cast<int>(control)] = RECT{x, y, x + w, y + h};
@@ -380,6 +339,9 @@ Layout compute_layout(int dpi, int line_height, const MeasureText &measure) {
     at(layout, SettingsControl::endpoint_edit, margin, y, inner - refresh_w - column_gap, row);
     at(layout, SettingsControl::refresh_button, margin + inner - refresh_w, y, refresh_w, row);
     y += row + small_gap;
+    const int endpoint_error_h = std::max(line_height, measure(SettingsControl::endpoint_error, inner));
+    at(layout, SettingsControl::endpoint_error, margin, y, inner, endpoint_error_h);
+    y += endpoint_error_h + small_gap;
     const int hint_h = std::max(line_height, measure(SettingsControl::endpoint_hint, inner));
     at(layout, SettingsControl::endpoint_hint, margin, y, inner, hint_h);
     y += hint_h + small_gap;
@@ -395,9 +357,24 @@ Layout compute_layout(int dpi, int line_height, const MeasureText &measure) {
     y += line_height + label_gap;
     at(layout, SettingsControl::cleanup_combo, margin, y, inner, row);
     y += row + small_gap;
-    const int routing_h = std::max(line_height, measure(SettingsControl::routing_note, inner));
-    at(layout, SettingsControl::routing_note, margin, y, inner, routing_h);
-    y += routing_h + group_gap;
+    at(layout, SettingsControl::advanced_button, margin, y, inner, row);
+    y += row + small_gap;
+    if (advanced) {
+        at(layout, SettingsControl::execution_label, margin, y, inner, line_height);
+        y += line_height + label_gap;
+        at(layout, SettingsControl::execution_combo, margin, y, inner, row);
+        y += row + small_gap;
+        const int routing_h = std::max(line_height, measure(SettingsControl::routing_note, inner));
+        at(layout, SettingsControl::routing_note, margin, y, inner, routing_h);
+        y += routing_h + small_gap;
+    }
+    y += group_gap;
+
+    const int setup_w = (inner - 2 * small_gap) / 3;
+    at(layout, SettingsControl::install_asr_button, margin, y, setup_w, row);
+    at(layout, SettingsControl::install_cleanup_button, margin + setup_w + small_gap, y, setup_w, row);
+    at(layout, SettingsControl::cancel_install_button, margin + 2 * (setup_w + small_gap), y, setup_w, row);
+    y += row + group_gap;
 
     const int reset_w = button_width(SettingsControl::reset_prompt_button, 120);
     at(layout, SettingsControl::prompt_label, margin, y + (row - line_height) / 2, inner - reset_w - column_gap,
@@ -406,7 +383,10 @@ Layout compute_layout(int dpi, int line_height, const MeasureText &measure) {
     y += row + label_gap;
     const int prompt_h = 5 * line_height + s(10);
     at(layout, SettingsControl::prompt_edit, margin, y, inner, prompt_h);
-    y += prompt_h + group_gap;
+    y += prompt_h + small_gap;
+    const int prompt_error_h = std::max(line_height, measure(SettingsControl::prompt_error, inner));
+    at(layout, SettingsControl::prompt_error, margin, y, inner, prompt_error_h);
+    y += prompt_error_h + group_gap;
 
     const int half = (inner - column_gap) / 2;
     at(layout, SettingsControl::shortcut_label, margin, y, half, line_height);
@@ -421,12 +401,10 @@ Layout compute_layout(int dpi, int line_height, const MeasureText &measure) {
     const int clear_w = button_width(SettingsControl::cancellation_clear_button, 76);
     at(layout, SettingsControl::cancellation_recorder_edit, margin, y, inner - clear_w - column_gap, row);
     at(layout, SettingsControl::cancellation_clear_button, margin + inner - clear_w, y, clear_w, row);
-    y += row + group_gap;
-
-    at(layout, SettingsControl::insert_label, margin, y, inner, line_height);
-    y += line_height + label_gap;
-    at(layout, SettingsControl::insert_combo, margin, y, inner, row);
-    y += row + group_gap;
+    y += row + small_gap;
+    const int shortcut_error_h = std::max(line_height, measure(SettingsControl::shortcut_error, inner));
+    at(layout, SettingsControl::shortcut_error, margin, y, inner, shortcut_error_h);
+    y += shortcut_error_h + group_gap;
 
     const int privacy_w = button_width(SettingsControl::privacy_button, 180);
     at(layout, SettingsControl::microphone_label, margin, y, inner, line_height);
@@ -435,11 +413,7 @@ Layout compute_layout(int dpi, int line_height, const MeasureText &measure) {
     at(layout, SettingsControl::privacy_button, margin + inner - privacy_w, y, privacy_w, row);
     y += row + group_gap + s(6);
 
-    const int action_w = std::max(button_width(SettingsControl::save_button, 88),
-        button_width(SettingsControl::cancel_button, 88));
-    at(layout, SettingsControl::cancel_button, margin + inner - action_w, y, action_w, row);
-    at(layout, SettingsControl::save_button, margin + inner - 2 * action_w - s(8), y, action_w, row);
-    y += row + margin;
+    y += margin;
 
     layout.client = SIZE{inner + 2 * margin, y};
     return layout;

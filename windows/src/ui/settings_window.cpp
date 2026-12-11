@@ -1,4 +1,4 @@
-﻿#include "ui/settings_window.h"
+#include "ui/settings_window.h"
 
 #include "common/utf.h"
 #include "ui/settings_layout.h"
@@ -45,17 +45,21 @@ struct Spec {
 // Each label precedes its control so MSAA/UIA name the control after it and
 // mnemonics (&) move focus to it.
 constexpr Spec kSpecs[kControlCount] = {
-    {L"Lemonade &endpoint", Kind::label},
+    {L"Server &endpoint", Kind::label},
     {L"", Kind::edit},
     {L"&Refresh models", Kind::button},
-    {L"Lemonade runs on this PC, so only loopback addresses such as 127.0.0.1 are accepted.", Kind::note},
+    {L"\u25CF Checking server\nChecking the saved server endpoint.", Kind::note},
     {L"", Kind::note},
     {L"&Transcription model", Kind::label},
     {L"", Kind::combo},
     {L"C&leanup model", Kind::label},
     {L"", Kind::combo},
-    {L"Lemonade manages models, providers and API keys. A remote cleanup model sends the transcribed text "
-     L"through Lemonade to that provider.", Kind::note},
+    {L"Cleanup API and &thinking", Kind::label},
+    {L"", Kind::combo},
+    {L"Lemonade thinking off disables reasoning. Server default lets Lemonade decide. Compatible servers receive no Lemonade-specific thinking options.", Kind::note},
+    {L"Set up transcription…", Kind::button},
+    {L"Set up cleanup…", Kind::button},
+    {L"Cancel setup", Kind::button},
     {L"Cleanup &prompt", Kind::label},
     {L"", Kind::multiline},
     {L"Reset to &default", Kind::button},
@@ -66,13 +70,13 @@ constexpr Spec kSpecs[kControlCount] = {
     {L"Cancel &dictation", Kind::label},
     {L"", Kind::recorder},
     {L"Clear", Kind::button},
-    {L"&Insert into", Kind::label},
-    {L"", Kind::combo},
     {L"&Microphone", Kind::label},
     {L"", Kind::combo},
     {L"Microphone pri&vacy settings\u2026", Kind::button},
-    {L"&Save", Kind::default_button},
-    {L"Cancel", Kind::button},
+    {L"&Advanced…", Kind::button},
+    {L"", Kind::note},
+    {L"", Kind::note},
+    {L"", Kind::note},
 };
 
 bool system_prefers_dark() {
@@ -130,8 +134,6 @@ int combo_selection(HWND combo) {
 } // namespace
 
 int settings_control_id(SettingsControl control) {
-    if (control == SettingsControl::save_button) return IDOK;
-    if (control == SettingsControl::cancel_button) return IDCANCEL;
     return 1000 + static_cast<int>(control);
 }
 
@@ -176,6 +178,7 @@ public:
         update_font();
         populate(current);
         set_shortcuts_editable(shortcuts_editable_);
+        set_server_health(server_health_);
         apply_theme();
         apply_layout(true, nullptr);
         saved_focus_ = control(SettingsControl::endpoint_edit);
@@ -185,8 +188,20 @@ public:
         refresh();
     }
 
+    void set_server_health(LVServerHealthStatus status) {
+        server_health_ = status;
+        if (!hwnd_) return;
+        SetWindowTextW(control(SettingsControl::endpoint_hint), settings::server_health_text(status).c_str());
+        apply_layout(false, nullptr);
+        InvalidateRect(control(SettingsControl::endpoint_hint), nullptr, TRUE);
+        NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, control(SettingsControl::endpoint_hint), OBJID_CLIENT, CHILDID_SELF);
+    }
+
     void destroy() {
-        if (hwnd_) DestroyWindow(hwnd_);
+        if (installing_ && services_.cancel_install) services_.cancel_install();
+        installing_ = false;
+        ++setup_generation_;
+        if (hwnd_) { save(); DestroyWindow(hwnd_); }
     }
 
     bool pre_translate(MSG *message) {
@@ -281,8 +296,11 @@ private:
             SendMessageW(control(combo), CB_SETCUEBANNER, 0, reinterpret_cast<LPARAM>(L"Choose a model"));
         }
         for (const auto combo : {SettingsControl::asr_combo, SettingsControl::cleanup_combo,
-                 SettingsControl::shortcut_combo, SettingsControl::insert_combo, SettingsControl::microphone_combo}) {
+                 SettingsControl::shortcut_combo, SettingsControl::microphone_combo, SettingsControl::execution_combo}) {
             SendMessageW(control(combo), CB_SETMINVISIBLE, 10, 0);
+        }
+        for (const auto *mode : {L"Compatible server (server default)", L"Lemonade (thinking off)", L"Lemonade (server default)"}) {
+            SendMessageW(control(SettingsControl::execution_combo), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(mode));
         }
         annotate_accessibility();
     }
@@ -337,9 +355,9 @@ private:
         rebuild_models(current.asr_model, current.cleanup_model);
         SetWindowTextW(control(SettingsControl::prompt_edit),
             settings::to_edit_newlines(utf8_to_wide(current.cleanup_prompt)).c_str());
-        fill_combo(control(SettingsControl::insert_combo),
-            {L"Original field (recommended)", L"Field focused when processing finishes"},
-            current.insert_current_target ? 1 : 0);
+        const int execution = current.cleanup_backend == LV_CLEANUP_BACKEND_LEMONADE ?
+            (current.cleanup_thinking == LV_CLEANUP_THINKING_SERVER_DEFAULT ? 2 : 1) : 0;
+        SendMessageW(control(SettingsControl::execution_combo), CB_SETCURSEL, execution, 0);
         rebuild_trigger();
         cancellation_.reset();
         if (current.cancellation && settings::cancellation_round_trips(*current.cancellation)) {
@@ -417,6 +435,7 @@ private:
         }
         const std::uint64_t generation = ++generation_;
         last_endpoint_ = endpoint;
+        installation_supported_ = false; models_loaded_ = false;
         set_status(settings::loading_status());
         if (!services_.refresh_models) return;
         std::weak_ptr<Impl> weak = weak_from_this();
@@ -427,14 +446,66 @@ private:
 
     void on_models(std::uint64_t generation, SettingsCatalogResult result) {
         if (generation != generation_ || !hwnd_) return;
+        installing_ = result.setup_active;
+        for (const auto control_id : {SettingsControl::endpoint_edit, SettingsControl::refresh_button, SettingsControl::asr_combo, SettingsControl::cleanup_combo})
+            EnableWindow(control(control_id), !installing_);
         if (result.status == SettingsCatalogResult::Status::ok) {
             const std::string asr = selected_model(ModelRole::transcription);
             const std::string cleanup = selected_model(ModelRole::cleanup);
+            installation_supported_ = result.installation_supported;
             models_ = result.models;
             models_loaded_ = true;
             rebuild_models(asr, cleanup);
         }
         set_status(settings::catalog_status(result, last_endpoint_));
+    }
+
+    void install_model(ModelRole role) {
+        if (installing_) return;
+        if (settings::trim(window_text(control(SettingsControl::endpoint_edit))) != last_endpoint_) {
+            set_status({L"Server endpoint changed. Refresh models before setup.", true}); return;
+        }
+        if (!installation_supported_ || !services_.install_model) {
+            set_status({L"Automatic installation is unavailable for this server/version. Open its model manager, download a compatible transcription or chat model, then return and Refresh models. Settings are preserved.", true}); return;
+        }
+        std::string id = selected_model(role);
+        ProtocolInventory catalog;
+        for (const auto &m : models_) catalog.models.push_back({m.id, m.asr, m.cleanup, m.remote, m.installed, m.loaded, m.loaded_known, m.size_gb});
+        const auto info = Protocol::model_setup(catalog, id, role == ModelRole::transcription ? LV_MODEL_ASR : LV_MODEL_CLEANUP, models_loaded_, installation_supported_);
+        if (!info.can_install) { set_status({utf8_to_wide(info.message), false}); return; }
+        const auto question = L"The inference server at " + last_endpoint_ + L" will download and store “" + utf8_to_wide(id)
+            + L"”. Model files may be several GB and need network access, disk space and write permission on the server. Continue?";
+        if (MessageBoxW(hwnd_, question.c_str(), L"Download model through the server?", MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) != IDOK) return;
+        const auto endpoint = wide_to_utf8(settings::trim(window_text(control(SettingsControl::endpoint_edit))));
+        if (endpoint != wide_to_utf8(last_endpoint_) || selected_model(role) != id) {
+            set_status({L"Selection or server changed. Refresh models and request setup again.", true}); return;
+        }
+        const auto generation = ++setup_generation_;
+        installing_ = true;
+        set_status({L"Installing through the inference server… Cancel setup asks its download worker to stop.", false});
+        EnableWindow(control(SettingsControl::asr_combo), FALSE);
+        EnableWindow(control(SettingsControl::cleanup_combo), FALSE);
+        EnableWindow(control(SettingsControl::endpoint_edit), FALSE);
+        EnableWindow(control(SettingsControl::refresh_button), FALSE);
+        std::weak_ptr<Impl> weak = weak_from_this();
+        services_.install_model(endpoint, id, role == ModelRole::transcription,
+            [weak, generation, id, role](std::wstring message, bool finished, bool success) {
+                const auto self = weak.lock();
+                if (!self || !self->hwnd_ || self->setup_generation_ != generation) return;
+                self->set_status({std::move(message), false});
+                if (!finished) return;
+                self->installing_ = false;
+                EnableWindow(self->control(SettingsControl::asr_combo), TRUE);
+                EnableWindow(self->control(SettingsControl::cleanup_combo), TRUE);
+                EnableWindow(self->control(SettingsControl::endpoint_edit), TRUE);
+                EnableWindow(self->control(SettingsControl::refresh_button), TRUE);
+                if (success) {
+                    const auto asr = role == ModelRole::transcription ? id : self->selected_model(ModelRole::transcription);
+                    const auto cleanup = role == ModelRole::cleanup ? id : self->selected_model(ModelRole::cleanup);
+                    self->rebuild_models(asr, cleanup);
+                    self->refresh();
+                }
+            });
     }
 
     void set_suspended(bool suspended) {
@@ -510,6 +581,7 @@ private:
             update_cancellation_text();
             SetFocus(target == RecordingTarget::cancellation
                 ? control(SettingsControl::cancellation_clear_button) : control(SettingsControl::shortcut_combo));
+            save();
             break;
         }
     }
@@ -532,63 +604,60 @@ private:
     }
 
     void save() {
-        end_recording();
-        const std::wstring endpoint = settings::trim(window_text(control(SettingsControl::endpoint_edit)));
-        std::wstring error = settings::validate_endpoint(endpoint);
-        if (!error.empty()) {
-            set_status({error, true});
-            SetFocus(control(SettingsControl::endpoint_edit));
-            return;
-        }
-        const std::wstring prompt = settings::from_edit_newlines(window_text(control(SettingsControl::prompt_edit)));
-        error = settings::validate_prompt(prompt);
-        if (!error.empty()) {
-            set_status({error, true});
-            SetFocus(control(SettingsControl::prompt_edit));
-            return;
-        }
+        if (!hwnd_ || populating_ || !original_) return;
+        KillTimer(hwnd_, 2);
         WinPreferences preferences = *original_;
-        preferences.endpoint = wide_to_utf8(endpoint);
+        const auto endpoint = settings::trim(window_text(control(SettingsControl::endpoint_edit)));
+        const auto endpoint_error = settings::validate_endpoint(endpoint);
+        SetWindowTextW(control(SettingsControl::endpoint_error), endpoint_error.c_str());
+        if (endpoint_error.empty()) preferences.endpoint = wide_to_utf8(endpoint);
+        const auto prompt = settings::from_edit_newlines(window_text(control(SettingsControl::prompt_edit)));
+        const auto prompt_error = settings::validate_prompt(prompt);
+        SetWindowTextW(control(SettingsControl::prompt_error), prompt_error.c_str());
+        if (prompt_error.empty()) preferences.cleanup_prompt = wide_to_utf8(prompt);
         preferences.asr_model = selected_model(ModelRole::transcription);
         preferences.cleanup_model = selected_model(ModelRole::cleanup);
-        preferences.cleanup_prompt = wide_to_utf8(prompt);
-        preferences.insert_current_target = combo_selection(control(SettingsControl::insert_combo)) == 1;
+        const int execution = combo_selection(control(SettingsControl::execution_combo));
+        preferences.cleanup_backend = execution == 1 || execution == 2 ? LV_CLEANUP_BACKEND_LEMONADE : LV_CLEANUP_BACKEND_GENERIC;
+        // Generic mode does not erase a separately saved Lemonade thinking preference.
+        if (execution != 0) preferences.cleanup_thinking = execution == 2 ? LV_CLEANUP_THINKING_SERVER_DEFAULT : LV_CLEANUP_THINKING_DISABLED;
+        preferences.capture_device_id = selected_device();
         preferences.trigger = trigger_;
         preferences.cancellation = cancellation_;
-        preferences.capture_device_id = selected_device();
-
-        if (preferences.cancellation && preferences.trigger == *preferences.cancellation) {
-            set_status({L"Use a different shortcut to cancel dictation.", true});
-            SetFocus(control(SettingsControl::cancellation_recorder_edit));
-            return;
-        }
-        const bool shortcuts_changed = preferences.trigger != original_->trigger
-            || preferences.cancellation != original_->cancellation;
-        if (shortcuts_changed && !shortcuts_editable_) {
-            set_status({L"Finish or cancel the current dictation before changing shortcuts.", true});
-            return;
-        }
-        if (shortcuts_changed && services_.apply_shortcuts) {
-            std::wstring reason;
-            if (!services_.apply_shortcuts(preferences.trigger, preferences.cancellation, &reason)) {
-                const std::wstring label = preferences.cancellation != original_->cancellation && preferences.cancellation
-                    ? describe_trigger(*preferences.cancellation) : describe_trigger(preferences.trigger);
-                set_status({L"The shortcut " + label + L" is unavailable"
-                        + (reason.empty() ? L"" : L": " + reason) + L". Choose another shortcut.",
-                    true});
-                SetFocus(preferences.cancellation != original_->cancellation
-                    ? control(SettingsControl::cancellation_recorder_edit) : control(SettingsControl::shortcut_combo));
-                return;
+        bool shortcuts_changed = preferences.trigger != original_->trigger || preferences.cancellation != original_->cancellation;
+        std::wstring trigger_error;
+        if (shortcuts_changed) {
+            if (!shortcuts_editable_) {
+                trigger_error = L"Finish or cancel the current dictation before changing shortcuts.";
+            } else if (preferences.cancellation && preferences.trigger == *preferences.cancellation) {
+                trigger_error = L"Use a different shortcut to cancel dictation.";
+            } else if (services_.apply_shortcuts && !services_.apply_shortcuts(preferences.trigger, preferences.cancellation, &trigger_error)
+                && trigger_error.empty()) {
+                trigger_error = L"Shortcut unavailable. Choose another shortcut.";
+            }
+            if (!trigger_error.empty()) {
+                preferences.trigger = original_->trigger;
+                preferences.cancellation = original_->cancellation;
+                shortcuts_changed = false;
             }
         }
+        SetWindowTextW(control(SettingsControl::shortcut_error), trigger_error.c_str());
+        apply_layout(false, nullptr);
+        const auto &old = *original_;
+        const bool changed = preferences.endpoint != old.endpoint || preferences.asr_model != old.asr_model
+            || preferences.cleanup_model != old.cleanup_model || preferences.cleanup_prompt != old.cleanup_prompt
+            || preferences.cleanup_backend != old.cleanup_backend || preferences.cleanup_thinking != old.cleanup_thinking
+            || shortcuts_changed || preferences.capture_device_id != old.capture_device_id;
+        if (!changed) return;
         if (services_.save && !services_.save(preferences)) {
-            if (shortcuts_changed && services_.apply_shortcuts) {
-                services_.apply_shortcuts(original_->trigger, original_->cancellation, nullptr);
+            std::wstring rollback_error;
+            if (shortcuts_changed && services_.apply_shortcuts && !services_.apply_shortcuts(old.trigger, old.cancellation, &rollback_error)) {
+                SetWindowTextW(control(SettingsControl::shortcut_error), L"Could not restore the shortcut. Re-select the saved shortcut or restart LemonVox.");
             }
-            set_status({L"Settings could not be saved. Try again.", true});
+            set_status({L"Changes could not be saved. Check access to Windows user settings and try again. Previous settings are retained.", true});
             return;
         }
-        destroy();
+        original_ = preferences;
     }
 
     void update_font() {
@@ -623,11 +692,12 @@ private:
 
     void apply_layout(bool center, const RECT *suggested) {
         const settings::Layout layout = settings::compute_layout(dpi_, line_height_,
-            [this](SettingsControl which, int width) { return measure(which, width); });
+            [this](SettingsControl which, int width) { return measure(which, width); }, advanced_);
         const HDWP batch = BeginDeferWindowPos(kControlCount);
         HDWP positions = batch;
         for (int index = 0; index < kControlCount; ++index) {
             const RECT &rect = layout.rects[index];
+            ShowWindow(controls_[index], rect.right > rect.left && rect.bottom > rect.top ? SW_SHOWNA : SW_HIDE);
             int height = rect.bottom - rect.top;
             if (kSpecs[index].kind == Kind::combo) height += MulDiv(240, dpi_, 96);
             if (positions) {
@@ -708,9 +778,15 @@ private:
     LRESULT color_control(UINT message, HDC dc, HWND child) {
         const bool field = message != WM_CTLCOLORSTATIC && message != WM_CTLCOLORBTN;
         COLORREF color = text_;
-        if (child == control(SettingsControl::status) && status_.error) color = error_;
+        if ((child == control(SettingsControl::status) && status_.error)
+            || child == control(SettingsControl::endpoint_error) || child == control(SettingsControl::prompt_error)
+            || child == control(SettingsControl::shortcut_error)) color = error_;
         if (child == control(SettingsControl::endpoint_hint) || child == control(SettingsControl::routing_note)) {
             color = secondary_;
+        }
+        if (child == control(SettingsControl::endpoint_hint) && !high_contrast_on()) {
+            if (server_health_ == LV_SERVER_HEALTH_CONNECTED) color = dark_ ? RGB(90, 210, 125) : RGB(20, 115, 50);
+            else if (server_health_ == LV_SERVER_HEALTH_DISCONNECTED) color = error_;
         }
         SetTextColor(dc, color);
         SetBkColor(dc, field ? field_ : background_);
@@ -720,7 +796,28 @@ private:
     void on_command(int id, WORD code) {
         if (id == IDOK) { save(); return; }
         if (id == IDCANCEL) { destroy(); return; }
+        if (!populating_ && (code == CBN_SELCHANGE || code == EN_KILLFOCUS)) {
+            // Shortcut selection is committed after on_shortcut_command updates trigger_.
+            if (id != settings_control_id(SettingsControl::shortcut_combo)) save();
+        }
+        if (!populating_ && code == EN_CHANGE && (id == settings_control_id(SettingsControl::endpoint_edit)
+                || id == settings_control_id(SettingsControl::prompt_edit))) SetTimer(hwnd_, 2, 350, nullptr);
         switch (static_cast<SettingsControl>(id - 1000)) {
+        case SettingsControl::advanced_button:
+            if (code == BN_CLICKED) { advanced_ = !advanced_; apply_layout(false, nullptr); }
+            break;
+        case SettingsControl::install_asr_button:
+            if (code == BN_CLICKED) install_model(ModelRole::transcription);
+            break;
+        case SettingsControl::install_cleanup_button:
+            if (code == BN_CLICKED) install_model(ModelRole::cleanup);
+            break;
+        case SettingsControl::cancel_install_button:
+            if (code == BN_CLICKED && installing_) {
+                if (services_.cancel_install) services_.cancel_install();
+                set_status({L"Canceling on the server; waiting for the download worker to stop…", false});
+            }
+            break;
         case SettingsControl::refresh_button:
             if (code == BN_CLICKED) refresh();
             break;
@@ -728,6 +825,8 @@ private:
             if (code == BN_CLICKED) {
                 SetWindowTextW(control(SettingsControl::prompt_edit),
                     settings::to_edit_newlines(utf8_to_wide(default_prompt_)).c_str());
+                // Multiline edits do not send EN_CHANGE for WM_SETTEXT.
+                save();
             }
             break;
         case SettingsControl::privacy_button:
@@ -740,13 +839,24 @@ private:
                 set_status(settings::endpoint_changed_status());
             }
             break;
+        case SettingsControl::asr_combo:
+        case SettingsControl::cleanup_combo:
+            if (code == CBN_SELCHANGE && !installing_) {
+                const auto role = static_cast<SettingsControl>(id - 1000) == SettingsControl::asr_combo ? ModelRole::transcription : ModelRole::cleanup;
+                ProtocolInventory catalog;
+                for (const auto &m : models_) catalog.models.push_back({m.id, m.asr, m.cleanup, m.remote, m.installed, m.loaded, m.loaded_known, m.size_gb});
+                set_status({utf8_to_wide(Protocol::model_setup(catalog, selected_model(role), role == ModelRole::transcription ? LV_MODEL_ASR : LV_MODEL_CLEANUP, models_loaded_, installation_supported_).message), false});
+            }
+            break;
         case SettingsControl::shortcut_combo:
             on_shortcut_command(code);
+            if (code == CBN_SELCHANGE && !recording_) save();
             break;
         case SettingsControl::cancellation_clear_button:
             if (code == BN_CLICKED && shortcuts_editable_) {
                 cancellation_.reset();
                 update_cancellation_text();
+                save();
             }
             break;
         default:
@@ -760,7 +870,10 @@ private:
             on_command(LOWORD(wparam), HIWORD(wparam));
             return 0;
         case DM_GETDEFID:
-            return MAKELRESULT(IDOK, DC_HASDEFID);
+            return 0;
+        case WM_TIMER:
+            if (wparam == 2) save();
+            return 0;
         case WM_CLOSE:
             destroy();
             return 0;
@@ -784,6 +897,8 @@ private:
                 // Returning to the recorder would silently re-arm recording.
                 if (saved_focus_ == control(SettingsControl::recorder_edit)) {
                     saved_focus_ = control(SettingsControl::shortcut_combo);
+                } else if (saved_focus_ == control(SettingsControl::cancellation_recorder_edit)) {
+                    saved_focus_ = control(SettingsControl::cancellation_clear_button);
                 }
                 if (saved_focus_ && IsWindow(saved_focus_)) SetFocus(saved_focus_);
             }
@@ -858,6 +973,7 @@ private:
         }
         case WM_KILLFOCUS:
             self->end_recording();
+            self->save();
             break;
         case WM_KEYDOWN: case WM_SYSKEYDOWN:
             if (self->recording_ && self->recording_target_ == target) {
@@ -881,7 +997,7 @@ private:
     }
 
     // A multiline edit wants every key; give Tab and Esc back to the dialog so
-    // keyboard users are never trapped and Esc still cancels.
+    // keyboard users are never trapped and Esc still closes Settings.
     static LRESULT CALLBACK prompt_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR) {
         if (message == WM_GETDLGCODE) {
             LRESULT code = DefSubclassProc(hwnd, message, wparam, lparam);
@@ -897,6 +1013,7 @@ private:
 
     HINSTANCE instance_;
     SettingsServices services_;
+    LVServerHealthStatus server_health_ = LV_SERVER_HEALTH_CHECKING;
     std::string default_prompt_;
     HWND hwnd_ = nullptr;
     HWND controls_[kControlCount] = {};
@@ -909,6 +1026,8 @@ private:
     std::optional<WinPreferences> original_;
     std::vector<SettingsModelOption> models_;
     bool models_loaded_ = false;
+    bool installation_supported_ = false, installing_ = false;
+    std::uint64_t setup_generation_ = 0;
     ModelChoices asr_choices_;
     ModelChoices cleanup_choices_;
     DeviceChoices device_choices_;
@@ -920,6 +1039,7 @@ private:
     bool suspended_ = false;
     bool shortcuts_editable_ = true;
     bool populating_ = false;
+    bool advanced_ = false;
     std::uint64_t generation_ = 0;
     std::wstring last_endpoint_;
     StatusText status_;
@@ -946,5 +1066,6 @@ HWND SettingsWindow::hwnd() const { return impl_->hwnd(); }
 bool SettingsWindow::pre_translate(MSG *message) { return impl_->pre_translate(message); }
 void SettingsWindow::set_shortcuts_editable(bool editable) { impl_->set_shortcuts_editable(editable); }
 bool SettingsWindow::dark_mode_active() const { return impl_->dark(); }
+void SettingsWindow::set_server_health(LVServerHealthStatus status) { impl_->set_server_health(status); }
 
 } // namespace lemonvox::win

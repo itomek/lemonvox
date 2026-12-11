@@ -42,6 +42,7 @@ lemonvox::AdapterError adapter_error(LVWorkflowAdapterError error) {
         case LV_WORKFLOW_ADAPTER_UNAVAILABLE: return lemonvox::AdapterError::unavailable;
         case LV_WORKFLOW_ADAPTER_INVALID_INPUT: return lemonvox::AdapterError::invalid_input;
         case LV_WORKFLOW_ADAPTER_NETWORK: return lemonvox::AdapterError::network;
+        case LV_WORKFLOW_ADAPTER_TIMEOUT: return lemonvox::AdapterError::timeout;
         case LV_WORKFLOW_ADAPTER_RESPONSE: return lemonvox::AdapterError::response;
         case LV_WORKFLOW_ADAPTER_TARGET_CHANGED: return lemonvox::AdapterError::target_changed;
         case LV_WORKFLOW_ADAPTER_INSERTION_UNAVAILABLE: return lemonvox::AdapterError::insertion_unavailable;
@@ -56,6 +57,7 @@ LVWorkflowAdapterError bridge_error(lemonvox::AdapterError error) {
         case lemonvox::AdapterError::unavailable: return LV_WORKFLOW_ADAPTER_UNAVAILABLE;
         case lemonvox::AdapterError::invalid_input: return LV_WORKFLOW_ADAPTER_INVALID_INPUT;
         case lemonvox::AdapterError::network: return LV_WORKFLOW_ADAPTER_NETWORK;
+        case lemonvox::AdapterError::timeout: return LV_WORKFLOW_ADAPTER_TIMEOUT;
         case lemonvox::AdapterError::response: return LV_WORKFLOW_ADAPTER_RESPONSE;
         case lemonvox::AdapterError::target_changed: return LV_WORKFLOW_ADAPTER_TARGET_CHANGED;
         case lemonvox::AdapterError::insertion_unavailable: return LV_WORKFLOW_ADAPTER_INSERTION_UNAVAILABLE;
@@ -496,7 +498,13 @@ bool copy_config(const LVWorkflowConfig &source, lemonvox::WorkflowConfig &desti
         !copy_slice(source.cleanup_prompt, destination.preferences.cleanup_prompt)) {
         return false;
     }
+    if ((source.cleanup_backend != LV_CLEANUP_BACKEND_GENERIC && source.cleanup_backend != LV_CLEANUP_BACKEND_LEMONADE) ||
+        (source.cleanup_thinking != LV_CLEANUP_THINKING_DISABLED && source.cleanup_thinking != LV_CLEANUP_THINKING_SERVER_DEFAULT)) return false;
+    destination.preferences.cleanup_backend = static_cast<uint8_t>(source.cleanup_backend);
+    destination.preferences.cleanup_thinking = static_cast<uint8_t>(source.cleanup_thinking);
+    destination.preferences.cleanup_context_tokens = source.cleanup_context_tokens;
     destination.preferences.insert_current_target = source.insert_current_target != 0;
+    destination.preferences.paste_at_current_focus = source.paste_at_current_focus != 0;
     if (!copy_slice(source.endpoint.canonical_base_url, destination.endpoint.canonical_base_url)) return false;
     destination.endpoint.scheme_allowed = source.endpoint.scheme_allowed != 0;
     destination.endpoint.host_loopback = source.endpoint.host_loopback != 0;
@@ -569,6 +577,12 @@ extern "C" int lv_workflow_destroy(LVWorkflow *workflow) {
     }
     delete workflow;
     return 1;
+}
+
+extern "C" LVProtocolSlice lv_workflow_last_transcription(const LVWorkflow *workflow) {
+    if (!workflow || workflow->shutdown_requested) return {nullptr, 0};
+    const auto &text = workflow->core->last_transcription();
+    return {reinterpret_cast<const uint8_t *>(text.data()), text.size()};
 }
 
 extern "C" int lv_workflow_is_shutdown(const LVWorkflow *workflow) {

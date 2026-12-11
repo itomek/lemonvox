@@ -33,6 +33,7 @@ const wchar_t *error_name(AdapterError error) {
     case AdapterError::unavailable: return L"unavailable";
     case AdapterError::invalid_input: return L"invalid_input";
     case AdapterError::network: return L"network";
+    case AdapterError::timeout: return L"timeout";
     case AdapterError::response: return L"response";
     case AdapterError::target_changed: return L"target_changed";
     case AdapterError::insertion_unavailable: return L"insertion_unavailable";
@@ -66,6 +67,12 @@ void DiagnosticsRing::record(DiagnosticEntry entry) {
     entries_.push_back(entry);
 }
 
+void DiagnosticsRing::record_cleanup(CleanupDiagnostic entry) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (cleanup_entries_.size() == kCapacity) cleanup_entries_.pop_front();
+    cleanup_entries_.push_back(entry);
+}
+
 std::vector<DiagnosticEntry> DiagnosticsRing::entries() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return {entries_.begin(), entries_.end()};
@@ -79,17 +86,31 @@ std::wstring DiagnosticsRing::format() const {
         text += error_name(entry.error);
         text += L" http=" + std::to_wstring(entry.http_status) + L"\r\n";
     }
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto count = [](bool present, std::uint64_t value) { return present ? std::to_wstring(value) : L"unknown"; };
+    for (const auto &entry : cleanup_entries_) {
+        text += L"cleanup total_ms=" + std::to_wstring(entry.elapsed_ms) +
+            L" error=" + error_name(entry.error) + L" http=" + std::to_wstring(entry.http_status) +
+            L" response_valid=" + std::to_wstring(entry.response_valid) + L" finish=" + std::to_wstring(entry.finish_reason) +
+            L" prompt_tokens=" + count(entry.has_prompt_tokens, entry.prompt_tokens) +
+            L" completion_tokens=" + count(entry.has_completion_tokens, entry.completion_tokens) +
+            L" reasoning_tokens=" + count(entry.has_reasoning_tokens, entry.reasoning_tokens) +
+            L" reasoning_characters=" + count(entry.has_reasoning_characters, entry.reasoning_characters) +
+            L" residency=unknown fidelity=unverified\r\n";
+    }
     return text;
 }
 
 UserMessage describe_failure(const WorkflowFailure &failure, CaptureProblem capture) {
     if (failure.source == WorkflowFailureSource::adapter) {
         switch (failure.adapter_error) {
+        case AdapterError::timeout:
+            return {L"Server request timed out; try again or choose a faster model", FailureAction::open_settings};
         case AdapterError::network:
-            return {L"Lemonade unavailable; check that it is running at the configured endpoint",
+            return {L"Server unavailable; check that it is running at the configured endpoint",
                 FailureAction::open_settings};
         case AdapterError::insertion_unavailable:
-            return {L"Password field \u00B7 dictation unavailable", FailureAction::none};
+            return {L"Paste unavailable \u00B7 try again or copy the text", FailureAction::none};
         case AdapterError::unavailable:
         case AdapterError::invalid_input:
             return capture_message(capture);
@@ -105,7 +126,7 @@ UserMessage describe_failure(const WorkflowFailure &failure, CaptureProblem capt
     }
     switch (failure.protocol_status) {
     case LV_PROTOCOL_CONFIGURATION:
-        return {L"Configure a loopback Lemonade endpoint and both models in Settings", FailureAction::open_settings};
+        return {L"Configure an HTTP/HTTPS server endpoint and both models in Settings", FailureAction::open_settings};
     case LV_PROTOCOL_MODEL_UNAVAILABLE:
         return {L"Selected models are not available for transcription and cleanup through Lemonade",
             FailureAction::open_settings};
@@ -131,20 +152,8 @@ UserMessage describe_failure(const WorkflowFailure &failure, CaptureProblem capt
     return {L"Lemonade returned an unsupported response", FailureAction::none};
 }
 
-std::wstring describe_fallback(WorkflowFallbackReason reason) {
-    switch (reason) {
-    case WorkflowFallbackReason::target_changed: return L"Target changed \u00B7 copy to paste manually";
-    case WorkflowFallbackReason::secure_field: return L"Password field \u00B7 copy to paste manually";
-    case WorkflowFallbackReason::unsupported_field: return L"No editable field \u00B7 copy to paste manually";
-    case WorkflowFallbackReason::accessibility_unavailable:
-        return L"Field can't be inspected \u00B7 copy to paste manually";
-    case WorkflowFallbackReason::paste_unavailable:
-        return L"Paste unavailable (app may run as administrator) \u00B7 copy to paste manually";
-    case WorkflowFallbackReason::target_unavailable:
-    case WorkflowFallbackReason::none:
-        break;
-    }
-    return L"No target field \u00B7 copy to paste manually";
+std::wstring describe_fallback(WorkflowFallbackReason) {
+    return L"Paste unavailable \u00B7 copy to paste manually";
 }
 
 std::string make_multipart_boundary() {
@@ -256,6 +265,16 @@ WorkflowPhase DictationController::phase() const {
 
 bool DictationController::busy() const {
     return core_ && core_->phase() != WorkflowPhase::idle;
+}
+
+bool DictationController::has_last_transcription() const {
+    return core_ && !core_->last_transcription().empty();
+}
+
+bool DictationController::copy_last_transcription(const std::function<bool(const std::string &)> &copy) {
+    // Insertion owns a temporary clipboard transaction until its callback.
+    if (phase() == WorkflowPhase::inserting || !has_last_transcription() || !copy) return false;
+    return copy(core_->last_transcription());
 }
 
 bool DictationController::copy_pending(const std::function<bool(const std::string &)> &copy) {

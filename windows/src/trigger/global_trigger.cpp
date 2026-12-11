@@ -30,6 +30,8 @@ struct Shared {
     // clears the low bit but retains its generation; every explicit arm or
     // disarm advances it, invalidating queued cancellation callbacks.
     std::atomic<std::uint64_t> cancellation_state{0};
+    std::atomic<std::uint64_t> input_generation{1};
+    std::atomic<bool> observing_input{false};
     std::function<void()> on_trigger;
     std::function<void()> on_cancel;
 };
@@ -84,6 +86,10 @@ struct GlobalTrigger::Impl {
     bool swallow_cancellation_keyup = false;
     KeyNormalizer normalizer;
     LVDoubleTapDetector detector{};
+    LVSingleTapDetector single_detector{};
+    bool single_tap = false;
+    void seed_held_keys();
+    void cancel_taps() { lv_double_tap_cancel(&detector); lv_single_tap_cancel(&single_detector); }
     std::uint32_t seen_generation = 0;
     DWORD last_hook_tick = 0;
 
@@ -135,7 +141,7 @@ LRESULT CALLBACK mouse_proc(int code, WPARAM wparam, LPARAM lparam) {
 }
 
 void CALLBACK foreground_proc(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
-    if (t_listener) lv_double_tap_cancel(&t_listener->detector);
+    if (t_listener) t_listener->cancel_taps();
 }
 
 LRESULT CALLBACK listener_window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -215,6 +221,14 @@ bool GlobalTrigger::Impl::apply_on_thread(const TriggerBinding &binding, std::ws
                 : with_code(L"Couldn't register " + label, code);
             return false;
         }
+        if (!keyboard_hook) {
+            DWORD code = 0;
+            if (!install_hooks(&code)) {
+                UnregisterHotKey(hwnd, id);
+                *error = with_code(L"Couldn't observe input for target selection", code);
+                return false;
+            }
+        }
         if (hotkey_id != 0) UnregisterHotKey(hwnd, hotkey_id);
         hotkey_id = id;
     } else {
@@ -226,16 +240,18 @@ bool GlobalTrigger::Impl::apply_on_thread(const TriggerBinding &binding, std::ws
             }
         }
         lv_double_tap_init(&detector, binding.tap_key, binding.tap_side);
+        lv_single_tap_init(&single_detector, binding.tap_key, binding.tap_side);
+        single_tap = binding.kind == TriggerKind::single_tap;
         if (hotkey_id != 0) {
             UnregisterHotKey(hwnd, hotkey_id);
             hotkey_id = 0;
         }
     }
     listener_binding = binding;
+    // Start the new binding with the current physical key state.
+    normalizer.reset();
+    seed_held_keys();
     set_active(binding);
-    // A configured cancellation gesture needs the low-level listener even
-    // when the regular trigger is a RegisterHotKey combination.
-    if (binding.kind == TriggerKind::combination && !listener_cancellation_binding) remove_hooks();
     return true;
 }
 
@@ -260,7 +276,6 @@ bool GlobalTrigger::Impl::apply_cancellation_on_thread(const std::optional<Trigg
     listener_cancellation_binding = binding;
     set_cancellation_armed(false);
     set_active_cancellation(binding);
-    if (!binding && listener_binding && listener_binding->kind == TriggerKind::combination) remove_hooks();
     return true;
 }
 
@@ -285,14 +300,34 @@ bool GlobalTrigger::Impl::install_hooks(DWORD *code) {
             foreground_proc, 0, 0, WINEVENT_OUTOFCONTEXT);
     }
     normalizer.reset();
-    lv_double_tap_cancel(&detector);
-    swallow_cancellation_keyup = false;
+    seed_held_keys();
+    cancel_taps();
     last_hook_tick = GetTickCount();
+    ++shared->input_generation;
+    shared->observing_input = mouse_hook != nullptr;
     SetTimer(hwnd, kHealthTimer, kHealthIntervalMs, nullptr);
     return true;
 }
 
+void GlobalTrigger::Impl::seed_held_keys() {
+    // Rebinding/reinstalling while a key is held must not treat its next repeat
+    // as a fresh standalone tap. Keep physical held state until its release.
+    for (std::uint32_t vk = 8; vk < 255; ++vk) {
+        if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk <= VK_XBUTTON2) continue;
+        if ((GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) == 0) continue;
+        RawKeyEvent raw;
+        raw.vk_code = vk;
+        raw.scan_code = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+        raw.message = WM_KEYDOWN;
+        raw.time_ms = GetTickCount();
+        if (vk == VK_RCONTROL || vk == VK_RMENU || vk == VK_LWIN || vk == VK_RWIN) raw.flags = LLKHF_EXTENDED;
+        LVNormalizedKeyEvent ignored;
+        normalizer.key(raw, &ignored, true);
+    }
+}
+
 void GlobalTrigger::Impl::remove_hooks() {
+    shared->observing_input = false;
     if (hwnd) KillTimer(hwnd, kHealthTimer);
     if (keyboard_hook) UnhookWindowsHookEx(keyboard_hook);
     if (mouse_hook) UnhookWindowsHookEx(mouse_hook);
@@ -301,7 +336,7 @@ void GlobalTrigger::Impl::remove_hooks() {
     mouse_hook = nullptr;
     foreground_hook = nullptr;
     normalizer.reset();
-    lv_double_tap_cancel(&detector);
+    cancel_taps();
     swallow_cancellation_keyup = false;
 }
 
@@ -332,11 +367,12 @@ void GlobalTrigger::Impl::sync_reset() {
     const std::uint32_t generation = reset_generation.load();
     if (generation == seen_generation) return;
     seen_generation = generation;
-    lv_double_tap_cancel(&detector);
+    cancel_taps();
 }
 
 bool GlobalTrigger::Impl::on_key(WPARAM message, const KBDLLHOOKSTRUCT &info) {
     last_hook_tick = GetTickCount();
+    if (info.dwExtraInfo != kLemonVoxInjectedTag) ++shared->input_generation;
     sync_reset();
     RawKeyEvent raw;
     raw.vk_code = info.vkCode;
@@ -350,7 +386,7 @@ bool GlobalTrigger::Impl::on_key(WPARAM message, const KBDLLHOOKSTRUCT &info) {
     if (raw.extra_info == kLemonVoxInjectedTag) return false;
     const bool up = (info.flags & LLKHF_UP) != 0 || message == WM_KEYUP || message == WM_SYSKEYUP;
     LVNormalizedKeyEvent event;
-    const bool normalized = normalizer.key(raw, &event);
+    const bool normalized = normalizer.key(raw, &event, single_tap);
     // The matching key-up accompanies a swallowed cancellation key-down so a
     // foreground control never sees a lone Escape release. Repeats stay
     // swallowed until that release too.
@@ -365,26 +401,31 @@ bool GlobalTrigger::Impl::on_key(WPARAM message, const KBDLLHOOKSTRUCT &info) {
         const std::uint64_t consumed_state = armed_state & ~std::uint64_t{1};
         if ((armed_state & 1) != 0 && shared->cancellation_state.compare_exchange_strong(armed_state, consumed_state)) {
             swallow_cancellation_keyup = true;
-            lv_double_tap_cancel(&detector);
+            cancel_taps();
             fire_cancel(consumed_state);
             return true;
         }
     }
     if (shared->suspended.load()) {
-        lv_double_tap_cancel(&detector);
+        cancel_taps();
         return false;
     }
-    if (lv_double_tap_event(&detector, event)) fire();
+    if (hotkey_id == 0 && (single_tap ? lv_single_tap_event(&single_detector, event) : lv_double_tap_event(&detector, event))) fire();
     return false;
 }
 
 void GlobalTrigger::Impl::on_mouse(WPARAM message, const MSLLHOOKSTRUCT &info) {
     last_hook_tick = GetTickCount();
+    if (info.dwExtraInfo != kLemonVoxInjectedTag) ++shared->input_generation;
+    if (hotkey_id != 0) return;
     switch (message) {
-    case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
+    case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_XBUTTONDOWN: {
         if (info.dwExtraInfo == kLemonVoxInjectedTag) return;
-        lv_double_tap_event(&detector, normalizer.mouse_button(info.time));
+        const auto event = normalizer.mouse_button(info.time);
+        lv_double_tap_event(&detector, event);
+        lv_single_tap_event(&single_detector, event);
         return;
+    }
     default:
         return;
     }
@@ -484,6 +525,10 @@ bool GlobalTrigger::suspended() const {
 
 std::uint32_t GlobalTrigger::hook_reinstalls() const {
     return impl_->reinstalls.load();
+}
+
+std::uint64_t GlobalTrigger::input_generation() const {
+    return impl_->shared->observing_input.load() ? impl_->shared->input_generation.load() : 0;
 }
 
 void GlobalTrigger::shutdown() {

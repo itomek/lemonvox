@@ -7,7 +7,7 @@ Configurable system-wide trigger for the Windows host. The double-tap policy
 | File | Role |
 | --- | --- |
 | `key_normalizer.h/.cpp` | Pure, stateful translation of `KBDLLHOOKSTRUCT`-style input (or window key messages) into `LVNormalizedKeyEvent`. Exports `kLemonVoxInjectedTag`. |
-| `global_trigger.h/.cpp` | `GlobalTrigger`: listener thread with its own message loop; `WH_KEYBOARD_LL` + `WH_MOUSE_LL` for double taps and active-only cancellation, `RegisterHotKey` for regular combinations. |
+| `global_trigger.h/.cpp` | `GlobalTrigger`: listener thread with its own message loop; `WH_KEYBOARD_LL` + `WH_MOUSE_LL` for tap detection, input activity, and active-only cancellation, `RegisterHotKey` for regular combinations. |
 | `shortcut_recorder.h/.cpp` | UI-agnostic capture logic for the Settings shortcut recorder control. |
 
 ## Normalization rules
@@ -49,8 +49,8 @@ binding.
   more than 1 s newer than anything our hooks received, the hooks are reinstalled
   (`GlobalTrigger::hook_reinstalls()` counts this). Input that never reaches medium-integrity
   hooks (e.g. some elevated or secure-desktop cases) may cause a harmless reinstall.
-- Hooks are installed for a double-tap binding or a configured cancellation binding; ordinary
-  combinations still use only `RegisterHotKey`. Cancellation deliberately does not use
+- Hooks observe input activity for target selection in both tap and combination modes.
+  Regular combinations use `RegisterHotKey` for activation. Cancellation deliberately does not use
   `RegisterHotKey`, because it must not reserve or swallow the chord while idle.
 - On a failed `apply` the previous binding stays live: a new hotkey is registered before the old
   one is released, and a hook failure leaves the old hotkey/cancellation configuration in place.

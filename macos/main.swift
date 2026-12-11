@@ -67,6 +67,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
     let panel = IndicatorPanel()
     var statusItem: NSStatusItem!
     let binding = HotKeyBinding()
+    private var cancellationMonitor: ModifierTrigger?
     let cancellationBinding = HotKeyBinding(eventID: HotKeyEventID.cancellation)
     var handler: EventHandlerRef?
     var debugTimer: Timer?
@@ -74,7 +75,6 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
     var sampleTimer: Timer?
     var sampleOperation: Task<Void, Never>?
     var pendingText: String?
-    var useCurrentField = UserDefaults.standard.bool(forKey: "currentField")
     var triggerChoice = UserDefaults.standard.data(forKey:"triggerChoice").flatMap { try? JSONDecoder().decode(TriggerChoice.self,from:$0) }
         ?? TriggerChoice.migrate(UserDefaults.standard.object(forKey:"shortcut") as? Int)
     var cancellationChoice = UserDefaults.standard.data(forKey:"cancellationChoice").flatMap { try? JSONDecoder().decode(TriggerChoice.self,from:$0) }
@@ -101,22 +101,9 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
     let transport = LocalHTTP()
     var meter: Timer?
     var inserting = false
-    lazy var paste = PasteTransaction(clipboard:SystemClipboard())
-    lazy var workflowTargeting = SystemWorkflowTargeting(
-        trusted: { AXIsProcessTrusted() },
-        focused: {
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
-            return focusedElement()
-        },
-        metadata: { element in
-            let metadata = insertionMetadata(element)
-            return WorkflowNativeTargetMetadata(editable: metadata.editable, secure: metadata.secure)
-        },
-        frontmost: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
-        dispatch: { postPaste(to: $0) }
-    )
+    lazy var paste = PasteTransaction(clipboard:SystemClipboard(), modifiersReleased: { pasteModifiersReleased() })
     lazy var workflowAdapter = WorkflowNativeAdapter(capture: capture, transport: transport,
-        paste: paste, targeting: workflowTargeting)
+        paste: paste, posting: SystemWorkflowEventPosting())
     lazy var workflow: WorkflowBridge = {
         var callbacks = WorkflowBridgeCallbacks()
         callbacks.phaseChanged = { [weak self] operation, phase in self?.workflowPhaseChanged(operation, phase) }
@@ -126,7 +113,6 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         callbacks.diagnostic = { [weak self] event, error, status in self?.workflowDiagnostic(event, error, status) }
         let bridge = WorkflowBridge(native: workflowAdapter, callbacks: callbacks)
         workflowAdapter.attach(bridge)
-        workflowAdapter.onCaptureWillStart = { [weak self] in self?.workflowWaitingForMicrophone() }
         return bridge
     }()
     var workflowCreated = false
@@ -134,20 +120,18 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
     var targetPreflight = TargetPreflightState()
     var pendingLaunchEpoch: UInt64?
     var preflightTask: Task<Void, Never>?
-    // Smoke-only staged facts enter the same production warmup path without
-    // querying AX or starting a provider/capture request.
-    var syntheticPreflight: (originalPID: pid_t?, frontmostPID: pid_t?)?
     // Explicit smoke runs may inspect the configuration crossing the native
     // preflight boundary without starting capture, transport or inference.
     var syntheticWorkflowStart: ((WorkflowBridgeConfig) -> UInt64)?
     var configuring = false
     var settingsLoaded = false
-    var deferredPreferences: (trigger: TriggerChoice, cancellation: TriggerChoice, appearance: AppearanceChoice, current: Bool)?
+    var deferredPreferences: (trigger: TriggerChoice, cancellation: TriggerChoice, appearance: AppearanceChoice)?
     lazy var updater=UpdateCoordinator(safety:{ [weak self] in
         guard let self else { return UpdateSafety(sessionBusy:true) }
         return UpdateSafety(sessionBusy:self.workflowBusy || self.sampleSession.state != LV_IDLE,
             pasteBusy:self.inserting || self.paste.active,pendingText:self.pendingText != nil,settingsOpen:self.configuring)
     },changed:{ [weak self] in self?.updateMenuIndicator() })
+    let serverHealth = ServerHealthMonitor(transport: LocalHTTP())
     let diagnostics = DiagnosticLog.shared
     lazy var settings: SettingsController = {
         let synthetic = syntheticRun
@@ -163,6 +147,8 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
             },
             readVersion: { [transport] endpoint in
                 synthetic ? "synthetic" : await ModelDiscovery(transport: transport).version(endpoint: endpoint)
+            }, install: { [transport] endpoint, modelID, purpose, catalog, progress in
+                try await ModelDiscovery(transport: transport).install(endpoint:endpoint,modelID:modelID,purpose:purpose,catalog:catalog,progress:progress)
             })
     }()
     var config = UserDefaults.standard.data(forKey: "dictationConfig").flatMap { try? JSONDecoder().decode(DictationConfig.self, from: $0) } ?? .empty
@@ -174,6 +160,10 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
             guard let self else { return }
             if !self.workflowBusy && self.sampleSession.state == LV_IDLE && !self.inserting { self.pendingPermissionTrigger=nil; self.panel.orderOut(nil) }
             else { self.cancel() }
+        }
+        panel.onStop = { [weak self] in
+            guard let self, self.isRecordingSession else { return }
+            self.toggle()
         }
         applyAppearance()
     }
@@ -195,7 +185,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
             "appearance":appearanceChoice.rawValue,
             "pendingTriggerRecovery":pendingPermissionTrigger != nil,
             "lastInsertionFallback":lastInsertionFallback as Any? ?? NSNull(),
-            "insertAtCompletion":useCurrentField,
+            "pasteAtCurrentFocus":true,
             "targetPreflightStatus":targetPreflight.status.rawValue,
             "targetWarmupAttempts":targetPreflight.warmupAttempts,
             "originalTargetCaptured":targetPreflight.originalCaptured,
@@ -214,6 +204,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         panel.appearance = appearance
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        UserDefaults.standard.removeObject(forKey: "currentField")
         NSApp.setActivationPolicy(.prohibited)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = LemonIcon.image(size:20,template:true)
@@ -229,6 +220,11 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         if status == noErr { _ = installTrigger(triggerChoice) }
         else { panel.show("Shortcut handler unavailable (\(status)); use LV menu") }
         refreshMenu()
+        serverHealth.onChange = { [weak self] status in
+            guard let self, self.settingsLoaded else { return }
+            self.settings.setServerHealth(status)
+        }
+        if !syntheticRun { serverHealth.start(endpoint:config.endpoint) }
         diagnostics.record(.appStarted)
         if CommandLine.arguments.contains("--debug-status") {
             reportDebugState()
@@ -239,8 +235,9 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         if CommandLine.arguments.contains("--smoke-menu") {
             let menu=NSMenu(); menu.autoenablesItems=false
             menuNeedsUpdate(menu)
-            let expectedMenu = ["Start Dictation", "", "Settings…"] + (AppIdentity.running.isDebug ? [] : ["Check for Updates…"]) + ["", "Quit \(AppIdentity.running.name)"]
+            let expectedMenu = ["Start Dictation", "Copy Last Transcription", "", "Settings…"] + (AppIdentity.running.isDebug ? [] : ["Check for Updates…"]) + ["", "Quit \(AppIdentity.running.name)"]
             precondition(menu.items.map(\.title) == expectedMenu)
+            precondition(menu.item(withTitle:"Copy Last Transcription")?.isEnabled == false)
             precondition(statusItem.button?.image?.isTemplate == true)
             _=lv_toggle(&sampleSession); menuNeedsUpdate(menu)
             precondition(menu.items.first?.title == "Stop Dictation" && menu.item(withTitle:"Cancel") != nil)
@@ -251,14 +248,22 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
             print("PASS: everyday menu, contextual Cancel/Copy, processing disabled, template accessible icon")
             Timer.scheduledTimer(withTimeInterval:0.1,repeats:false) { _ in NSApp.terminate(nil) }
         } else if CommandLine.arguments.contains("--smoke-focus-change") || CommandLine.arguments.contains("--smoke-focus-cancel") {
-            syntheticPreflight = (originalPID: 101, frontmostPID: CommandLine.arguments.contains("--smoke-focus-change") ? 202 : 101)
+            var starts = 0
+            syntheticWorkflowStart = { snapshot in
+                precondition(snapshot.pasteAtCurrentFocus)
+                starts += 1
+                return 0
+            }
             beginWorkflow()
-            if CommandLine.arguments.contains("--smoke-focus-cancel") { cancel() }
-            Timer.scheduledTimer(withTimeInterval:0.7,repeats:false) { [weak self] _ in
+            let canceled = CommandLine.arguments.contains("--smoke-focus-cancel")
+            if canceled { cancel() }
+            Timer.scheduledTimer(withTimeInterval:0.1,repeats:false) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    precondition(!self.workflowBusy && !self.workflowCreated && !self.capture.isRecording)
-                    print("PASS: synthetic focus warmup cancellation leaves workflow idle with no capture")
+                    precondition(starts == (canceled ? 0 : 1))
+                    precondition(!self.workflowBusy && !self.capture.isRecording)
+                    precondition(self.targetPreflight.warmupAttempts == 0)
+                    print("PASS: focus-free workflow launch and cancellation before capture")
                     self.cancel(); NSApp.terminate(nil)
                 }
             }
@@ -299,22 +304,42 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
             runShowCheck()
         } else if CommandLine.arguments.contains("--smoke-settings-snapshot") {
             config = DictationConfig(endpoint:"http://127.0.0.1:13305/v1",asrModel:"first-asr",cleanupModel:"first-cleanup",cleanupPrompt:"first synthetic prompt")
-            useCurrentField = false
-            syntheticPreflight = (originalPID:101,frontmostPID:101)
             syntheticWorkflowStart = { [weak self] snapshot in
                 precondition(snapshot.asrModel == "first-asr" && snapshot.cleanupModel == "first-cleanup")
-                precondition(snapshot.cleanupPrompt == "first synthetic prompt" && !snapshot.insertCurrentTarget)
+                precondition(snapshot.cleanupPrompt == "first synthetic prompt" && snapshot.pasteAtCurrentFocus)
                 precondition(snapshot.preferenceEndpoint == "http://127.0.0.1:13305/v1")
-                precondition(self?.config.asrModel == "next-asr" && self?.useCurrentField == true)
-                print("PASS: preflight keeps the starting models, endpoint, prompt and target policy while Settings changes")
+                precondition(self?.config.asrModel == "next-asr")
+                print("PASS: preflight keeps the starting models, endpoint and prompt while Settings changes")
                 Timer.scheduledTimer(withTimeInterval:0.1,repeats:false) { _ in NSApp.terminate(nil) }
                 return 0
             }
             beginWorkflow()
             configure()
             config = DictationConfig(endpoint:"http://127.0.0.1:13306/v1",asrModel:"next-asr",cleanupModel:"next-cleanup",cleanupPrompt:"next synthetic prompt")
-            useCurrentField = true
             settings.window.close()
+        } else if CommandLine.arguments.contains("--smoke-settings-recording-appearance") {
+            precondition(Bundle.main.bundleIdentifier?.hasPrefix("com.itomek.lemonvox.test.") == true,
+                "Appearance persistence smoke requires an isolated test bundle identifier")
+            let originalTrigger=triggerChoice, originalCancellation=cancellationChoice
+            let originalBinding=binding.reference
+            let next:AppearanceChoice=appearanceChoice == .light ? .dark : .light
+            sampleMode=true
+            toggle()
+            precondition(sampleSession.state == LV_RECORDING && !capture.isRecording)
+            configure()
+            precondition(settings.appearance.isEnabled && !settings.trigger.record.isEnabled)
+            settings.appearance.selectItem(at:next == .light ? 1 : 2)
+            precondition(NSApp.sendAction(settings.appearance.action!,to:settings,from:settings.appearance))
+            precondition(UserDefaults.standard.string(forKey:"appearanceChoice") == next.rawValue,
+                "Appearance selected during recording was not persisted immediately")
+            precondition(appearanceChoice == next && sampleSession.state == LV_RECORDING,
+                "Appearance autosave disrupted the recording session")
+            precondition(triggerChoice == originalTrigger && cancellationChoice == originalCancellation && binding.reference == originalBinding,
+                "Appearance autosave replaced an active shortcut binding")
+            settings.window.close()
+            precondition(sampleSession.state == LV_RECORDING && UserDefaults.standard.string(forKey:"appearanceChoice") == next.rawValue)
+            print("PASS: appearance action persists during synthetic recording before idle, retains active bindings and survives Settings close")
+            NSApp.terminate(nil)
         } else if CommandLine.arguments.contains("--smoke-settings-recording") {
             sampleMode = true
             toggle()
@@ -376,7 +401,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
             var rejected = false
             do {
                 try commitGeneralPreferences(trigger: originalTrigger, cancellation: conflicting,
-                                             appearance: appearanceChoice, current: useCurrentField)
+                                             appearance: appearanceChoice)
             } catch {
                 rejected = true
             }
@@ -388,12 +413,14 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
             toggle()
             precondition(sampleSession.state == LV_RECORDING && cancellationBinding.reference != nil,
                 "The cancellation binding must exist only for an active session")
+            precondition(cancellationMonitor == nil,
+                "A custom cancellation shortcut must not arm the Right Command-Escape observer")
             precondition(dispatchHotKeyForSmoke(HotKeyEventID.cancellation) == noErr)
             precondition(sampleSession.state == LV_IDLE && cancellationBinding.reference == nil,
                 "Cancellation event ID must discard rather than finish or start dictation")
             precondition(dispatchHotKeyForSmoke(HotKeyEventID.cancellation) == OSStatus(eventNotHandledErr) &&
                 sampleSession.state == LV_IDLE, "Idle cancellation shortcut must not be consumed")
-            print("PASS: cancellation event ID routes only while active; idle keys and rejected bindings remain safe")
+            print("PASS: custom cancellation event routes only while active; default observer stays inactive; idle keys and rejected bindings remain safe")
             Timer.scheduledTimer(withTimeInterval:0.1,repeats:false) { _ in NSApp.terminate(nil) }
         } else if CommandLine.arguments.contains("--smoke-cancel") {
             toggle()
@@ -452,15 +479,23 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
             let result=binding.replace(key:key,modifiers:modifiers)
             guard result == noErr else { panel.show("Shortcut unavailable (\(result)); previous retained"); return false }
             modifierTrigger?.stop(); modifierTrigger=nil
-        case .doubleTap(let key):
+        case .doubleTap(let key), .singleTap(let key):
             guard accessibilityFacts().trusted else {
                 pendingPermissionTrigger=choice
                 refreshAccessibilityStatus()
                 return false
             }
-            let candidate=ModifierTrigger(key:key,allowed:{ [weak self] in
+            let isSingleTap:Bool
+            if case .singleTap = choice { isSingleTap=true } else { isSingleTap=false }
+            let candidate=ModifierTrigger(key:key,singleTap:isSingleTap,allowed:{ [weak self] in
                 guard let self else { return false }; return (!self.configuring || self.isRecordingSession) && !self.inserting
-            },fire:{ [weak self] in self?.toggle() })
+            },fire:{ [weak self] in self?.toggle() },
+              canCancel:{ [weak self] in
+                  guard let self else { return false }
+                  return ModifierTrigger.canObserveDefaultCancellation(self.cancellationChoice,
+                                                                         sessionActive:self.sessionActive)
+              },
+              cancel:{ [weak self] in self?.cancel() })
             guard candidate.start() else { candidate.stop(); panel.show("Modifier trigger unavailable; previous trigger retained. Try again in Settings."); return false }
             modifierTrigger?.stop(); modifierTrigger=candidate; binding.clear()
         }
@@ -487,7 +522,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         refreshAccessibilityStatus()
         guard !workflowBusy && sampleSession.state == LV_IDLE && !inserting,
               accessibilityFacts().trusted else { return }
-        // Check Again never saves a failed draft; Save still owns draft changes.
+        // Check Again never saves a failed draft; autosave owns draft changes.
         if configuring { return }
         if binding.reference == nil && modifierTrigger == nil { _ = installTrigger(triggerChoice) }
     }
@@ -510,6 +545,9 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         menu.addItem(action)
         if active { menu.addItem(item("Cancel",#selector(cancel))) }
         if pendingText != nil && !inserting { menu.addItem(item("Copy Text",#selector(copyPending))) }
+        let copyLast = item("Copy Last Transcription", #selector(copyLastTranscription))
+        copyLast.isEnabled = canCopyLastTranscription
+        menu.addItem(copyLast)
         menu.addItem(.separator())
         let settingsItem=item("Settings…",#selector(configure)); settingsItem.keyEquivalent=","; menu.addItem(settingsItem)
         if !AppIdentity.running.isDebug { menu.addItem(item(updater.menuTitle,#selector(checkForUpdates))) }
@@ -533,6 +571,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         // Normal Settings/dictation behavior remains unchanged.
         if updater.blocksNewDictation { updater.check(); return }
         settingsLoaded = true
+        settings.setServerHealth(serverHealth.status)
         settings.openAccessibility={ [weak self] in self?.openAccessibilitySettings() }
         settings.retryAccessibility={ [weak self] in self?.retryPermissionTrigger() }
         refreshAccessibilityStatus()
@@ -541,23 +580,31 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
             return (self?.updater.automaticChecks ?? true,self?.updater.automaticInstallation ?? false)
         }
         settings.saveUpdatePreferences={ [weak self] checks,install in
-            self?.updater.automaticChecks=checks;self?.updater.automaticInstallation=install
+            guard let self else { return }
+            let previous=(self.updater.automaticChecks,self.updater.automaticInstallation)
+            self.updater.automaticChecks=checks;self.updater.automaticInstallation=install
+            if !UserDefaults.standard.synchronize() {
+                self.updater.automaticChecks=previous.0;self.updater.automaticInstallation=previous.1
+                _=UserDefaults.standard.synchronize()
+                throw SettingsPersistence.Failure()
+            }
         }
         if configuring { settings.window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true); return }
         modifierTrigger?.reset(); configuring=true
         let draft = deferredPreferences ?? (trigger: triggerChoice, cancellation: cancellationChoice,
-                                            appearance: appearanceChoice, current: useCurrentField)
+                                            appearance: appearanceChoice)
         settings.window.appearance = draft.appearance.appKitAppearance
         settings.showPreferences(trigger:draft.trigger, cancellation:draft.cancellation,
-                                 appearance:draft.appearance, current:draft.current) { [weak self] trigger,cancellation,appearance,current in
+                                 appearance:draft.appearance) { [weak self] trigger,cancellation,appearance in
             guard let self else { return }
             try self.commitGeneralPreferences(trigger:trigger, cancellation:cancellation,
-                                              appearance:appearance, current:current)
+                                              appearance:appearance)
         }
         settings.show(config:config, save: { [weak self] updated in
             guard let self else { return }
-            UserDefaults.standard.set(try JSONEncoder().encode(updated), forKey:"dictationConfig")
+            try SettingsPersistence.write(["dictationConfig":try JSONEncoder().encode(updated)])
             self.config=updated
+            self.serverHealth.setEndpoint(updated.endpoint)
         }, close: { [weak self] in
             guard let self else { return }
             self.configuring=false
@@ -597,12 +644,31 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
 
     private func validateCancellationCandidate(_ choice: TriggerChoice) -> Bool {
         guard case let .combo(key, modifiers) = choice else { return false }
+        if choice == .defaultMacCancellation { return true }
         let probe = HotKeyBinding(eventID: HotKeyEventID.cancellation)
         defer { probe.clear() }
         return probe.replace(key: key, modifiers: modifiers) == noErr
     }
 
     private func activateCancellationBinding() {
+        modifierTrigger?.reset()
+        if cancellationChoice == .defaultMacCancellation {
+            if modifierTrigger == nil && cancellationMonitor == nil {
+                let monitor = ModifierTrigger(key: 0, allowed: { false }, fire: {},
+                    canCancel: { [weak self] in
+                        guard let self else { return false }
+                        return ModifierTrigger.canObserveDefaultCancellation(self.cancellationChoice,
+                                                                               sessionActive:self.sessionActive)
+                    },
+                    cancel: { [weak self] in self?.cancel() })
+                if monitor.start() { cancellationMonitor = monitor }
+                else { monitor.stop() }
+            }
+            if modifierTrigger == nil && cancellationMonitor == nil {
+                panel.showNotice("Right Command–Escape unavailable · use X or menu")
+            }
+            return
+        }
         guard cancellationBinding.reference == nil else { return }
         guard handler != nil, case let .combo(key, modifiers) = cancellationChoice,
               cancellationBinding.replace(key: key, modifiers: modifiers) == noErr else {
@@ -613,6 +679,9 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
     }
 
     private func deactivateCancellationBinding() {
+        cancellationMonitor?.stop()
+        cancellationMonitor = nil
+        modifierTrigger?.reset()
         cancellationBinding.clear()
         panel.clearNotice()
     }
@@ -632,22 +701,30 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         let encoder = JSONEncoder()
         let trigger = try encoder.encode(triggerChoice)
         let cancellation = try encoder.encode(cancellationChoice)
-        UserDefaults.standard.set(trigger, forKey: "triggerChoice")
-        UserDefaults.standard.set(cancellation, forKey: "cancellationChoice")
-        UserDefaults.standard.set(appearanceChoice.rawValue, forKey: "appearanceChoice")
-        UserDefaults.standard.set(useCurrentField, forKey: "currentField")
+        try SettingsPersistence.write(["triggerChoice":trigger,"cancellationChoice":cancellation,
+                                       "appearanceChoice":appearanceChoice.rawValue],removing:["currentField"])
     }
 
     private func commitGeneralPreferences(trigger: TriggerChoice, cancellation: TriggerChoice,
-                                          appearance: AppearanceChoice, current: Bool) throws {
+                                          appearance: AppearanceChoice) throws {
         guard trigger != cancellation, case .combo = cancellation else { throw TriggerError.unavailable }
         if sessionActive {
-            deferredPreferences = (trigger, cancellation, appearance, current)
+            // Appearance can apply independently while shortcut replacement waits
+            // for the active session. Persist first so a failed write leaves the
+            // saved and visible theme unchanged.
+            if appearance != appearanceChoice {
+                try SettingsPersistence.write(["appearanceChoice":appearance.rawValue])
+                appearanceChoice=appearance
+                applyAppearance()
+                settings.window.appearance=appearance.appKitAppearance
+            }
+            deferredPreferences = (trigger, cancellation, appearance)
             return
         }
         guard validateCancellationCandidate(cancellation) else { throw TriggerError.unavailable }
         let triggerInstalled = binding.reference != nil || modifierTrigger != nil
         let previousPending = pendingPermissionTrigger
+        let previous=(triggerChoice,cancellationChoice,appearanceChoice)
         if trigger != triggerChoice || !triggerInstalled {
             guard installTrigger(trigger) else {
                 pendingPermissionTrigger = previousPending
@@ -656,8 +733,12 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         }
         cancellationChoice = cancellation
         appearanceChoice = appearance
-        useCurrentField = current
-        try persistGeneralPreferences()
+        do { try persistGeneralPreferences() }
+        catch {
+            if triggerChoice != previous.0 { _ = installTrigger(previous.0) }
+            triggerChoice=previous.0; cancellationChoice=previous.1; appearanceChoice=previous.2
+            throw error
+        }
         applyAppearance()
         settings.window.appearance = appearanceChoice.appKitAppearance
     }
@@ -667,7 +748,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         deferredPreferences = nil
         do {
             try commitGeneralPreferences(trigger: deferred.trigger, cancellation: deferred.cancellation,
-                                         appearance: deferred.appearance, current: deferred.current)
+                                         appearance: deferred.appearance)
         } catch {
             panel.show("Shortcut unavailable · previous retained")
         }
@@ -683,109 +764,42 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         let url = components?.url
         let endpoint = WorkflowBridgeEndpointFacts(
             canonicalBaseURL: url?.absoluteString ?? config.endpoint,
-            schemeAllowed: ["http", "https"].contains(components?.scheme ?? ""),
+            schemeAllowed: ["http", "https"].contains(components?.scheme ?? "") && !(components?.host ?? "").isEmpty,
             hostLoopback: ["127.0.0.1", "localhost", "::1", "[::1]"].contains(components?.host ?? ""),
             noUserinfo: components?.user == nil && components?.password == nil,
             noQueryFragment: components?.query == nil && components?.fragment == nil,
             pathEndsV1: components?.path.split(separator: "/").last == "v1")
         return WorkflowBridgeConfig(endpoint: endpoint, preferenceEndpoint: config.endpoint,
             asrModel: config.asrModel, cleanupModel: config.cleanupModel,
-            cleanupPrompt: config.cleanupPrompt, insertCurrentTarget: useCurrentField)
-    }
-
-    private func editableTargetForStart() -> WorkflowNativeTarget? {
-        guard let target = workflowTargeting.focusedTarget() else { return nil }
-        guard target.editable else {
-            workflowTargeting.release(target)
-            return nil
-        }
-        return target
+            cleanupPrompt: config.cleanupPrompt, insertCurrentTarget: true, pasteAtCurrentFocus: true,
+            cleanupBackend: config.cleanupBackend.core, cleanupThinking: config.cleanupThinking.core,
+            cleanupContextTokens: config.cleanupContextTokens)
     }
 
     private func beginWorkflow() {
         let sessionConfiguration = workflowConfiguration()
-        let stagedPreflight = syntheticPreflight
-        if stagedPreflight == nil {
-            if let element = focusedElement(), insertionMetadata(element).secure {
-                panel.show("Secure field · dictation unavailable")
-                return
-            }
-        }
         pendingText = nil
-        // Snapshot before Chromium/Electron focus preparation so a changed
-        // frontmost PID can only abort the warmup, never redefine its target.
-        let originalPID = stagedPreflight?.originalPID ?? workflowTargeting.frontmostPID()
-        if stagedPreflight == nil { FocusAccessibility.prepareIfNeeded() }
-        let initialOriginal = stagedPreflight == nil ? editableTargetForStart() : nil
-        targetPreflight.begin(initialTargetCaptured: initialOriginal != nil)
+        // No target or field is captured: ordinary paste follows focus at dispatch.
+        targetPreflight.begin(initialTargetCaptured: false)
         let epoch = launchTracker.begin()
         pendingLaunchEpoch = epoch
-        if let initialOriginal,
-            originalPID != initialOriginal.pid || workflowTargeting.frontmostPID() != originalPID {
-            workflowTargeting.release(initialOriginal)
-            abortPreflight(epoch: epoch, message: "Target changed before recording · try again")
-            return
-        }
         panel.overlay.isSample = false
-        panel.overlay.progressLabel = "CHECKING LOCAL MODELS"
+        panel.overlay.progressLabel = "STARTING MICROPHONE"
         setShortcutEditingEnabled(false)
         panel.present(.processing)
         activateCancellationBinding()
         preflightTask = Task { [weak self] in
             guard let self else { return }
-            var original = initialOriginal
-            var handedOff = false
             defer {
-                if !handedOff, let original {
-                    self.workflowTargeting.release(original)
-                }
                 if self.pendingLaunchEpoch == epoch {
                     self.pendingLaunchEpoch = nil
                     self.preflightTask = nil
-                    if !handedOff {
-                        self.deactivateCancellationBinding()
-                        self.setShortcutEditingEnabled(true)
-                    }
                     self.applyDeferredPreferencesIfIdle()
                 }
             }
-            guard !Task.isCancelled, self.pendingLaunchEpoch == epoch else { return }
-            if original == nil {
-                for _ in 0..<8 {
-                    try? await Task.sleep(nanoseconds: 60_000_000)
-                    guard !Task.isCancelled, self.pendingLaunchEpoch == epoch else { return }
-                    self.targetPreflight.warmupAttempt()
-                    let frontmostPID = stagedPreflight?.frontmostPID ?? self.workflowTargeting.frontmostPID()
-                    guard frontmostPID == originalPID else {
-                        self.abortPreflight(epoch: epoch, message: "Target changed before recording · try again")
-                        return
-                    }
-                    let candidate = stagedPreflight == nil ? self.editableTargetForStart() : nil
-                    if let candidate {
-                        guard originalPID == candidate.pid,
-                            self.workflowTargeting.frontmostPID() == originalPID else {
-                            self.workflowTargeting.release(candidate)
-                            self.abortPreflight(epoch: epoch, message: "Target changed before recording · try again")
-                            return
-                        }
-                        original = candidate
-                        self.targetPreflight.captureWarmedTarget()
-                        break
-                    }
-                }
-            }
-            guard !Task.isCancelled, self.pendingLaunchEpoch == epoch else { return }
-            self.workflowAdapter.prepareForStart(original: original, originalPID: originalPID, useCurrentField: sessionConfiguration.insertCurrentTarget)
-            guard self.launchTracker.armStart(epoch: epoch) else {
-                self.targetPreflight.abandon()
-                self.workflowAdapter.discardPreparedStart()
-                original = nil
-                self.deactivateCancellationBinding()
-                self.setShortcutEditingEnabled(true)
-                return
-            }
+            guard !Task.isCancelled, self.pendingLaunchEpoch == epoch,
+                  self.launchTracker.armStart(epoch: epoch) else { return }
             self.workflowCreated = true
-            handedOff = true
             self.targetPreflight.handoff()
             let operation: UInt64
             if self.syntheticRun, let start = self.syntheticWorkflowStart { operation = start(sessionConfiguration) }
@@ -799,32 +813,11 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         }
     }
 
-    private func abortPreflight(epoch: UInt64, message: String) {
-        guard pendingLaunchEpoch == epoch else { return }
-        targetPreflight.targetChanged()
-        launchTracker.cancel()
-        pendingLaunchEpoch = nil
-        preflightTask?.cancel()
-        preflightTask = nil
-        syntheticPreflight = nil
-        diagnostics.record(.canceled)
-        deactivateCancellationBinding()
-        setShortcutEditingEnabled(true)
-        panel.show(message)
-        applyDeferredPreferencesIfIdle()
-    }
-
-    private func workflowWaitingForMicrophone() {
-        guard launchTracker.activeOperation != nil else { return }
-        panel.overlay.progressLabel = "WAITING FOR MICROPHONE"
-        panel.overlay.needsDisplay = true
-    }
-
     private func workflowPhaseChanged(_ operation: UInt64, _ phase: LVWorkflowPhase) {
         guard launchTracker.acceptPhase(operation: operation, phase: phase) else { return }
         switch phase {
         case LV_WORKFLOW_PHASE_PREPARING:
-            panel.overlay.progressLabel = "CHECKING LOCAL MODELS"
+            panel.overlay.progressLabel = "STARTING MICROPHONE"
             panel.present(.processing)
         case LV_WORKFLOW_PHASE_RECORDING:
             panel.present(.recording)
@@ -918,6 +911,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         case LV_WORKFLOW_ADAPTER_UNAVAILABLE: return .microphone
         case LV_WORKFLOW_ADAPTER_INVALID_INPUT: return .recording
         case LV_WORKFLOW_ADAPTER_NETWORK: return .serverUnavailable
+        case LV_WORKFLOW_ADAPTER_TIMEOUT: return .serverTimeout
         case LV_WORKFLOW_ADAPTER_RESPONSE: return .response
         case LV_WORKFLOW_ADAPTER_INSERTION_UNAVAILABLE: return .response
         default: return .response
@@ -955,6 +949,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         if status != 0 { return DictationError.http(status) }
         switch adapterError {
         case LV_WORKFLOW_ADAPTER_NETWORK: return URLError(.cannotConnectToHost)
+        case LV_WORKFLOW_ADAPTER_TIMEOUT: return URLError(.timedOut)
         case LV_WORKFLOW_ADAPTER_UNAVAILABLE: return DictationError.microphone
         case LV_WORKFLOW_ADAPTER_INVALID_INPUT: return DictationError.recording
         case LV_WORKFLOW_ADAPTER_RESPONSE, LV_WORKFLOW_ADAPTER_INSERTION_UNAVAILABLE: return DictationError.response
@@ -1001,13 +996,11 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         launchTracker.cancel()
         deactivateCancellationBinding()
         pendingLaunchEpoch = nil
-        syntheticPreflight = nil
         preflightTask?.cancel(); preflightTask = nil
         if let operation, activeCore {
             workflow.cancel()
             workflowAdapter.finalizeOperation(operation)
         }
-        if workflowCreated { workflowAdapter.discardPreparedStart() }
         if hadPreflight || activeCore { targetPreflight.cancel() }
         stopMeter()
         sampleOperation?.cancel(); sampleOperation = nil
@@ -1019,6 +1012,18 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         inserting = false; pendingText = nil; panel.orderOut(nil)
         setShortcutEditingEnabled(!sessionActive)
         applyDeferredPreferencesIfIdle()
+    }
+    private var canCopyLastTranscription: Bool {
+        workflowCreated && !inserting && !paste.active && !workflowAdapter.pasteActive &&
+            !workflow.lastTranscription.isEmpty
+    }
+    @objc func copyLastTranscription() {
+        guard canCopyLastTranscription else { return }
+        let text = workflow.lastTranscription
+        NSPasteboard.general.clearContents()
+        if !NSPasteboard.general.setString(text, forType: .string) {
+            panel.show("Could not copy transcription · try again")
+        }
     }
     @objc func copyPending() {
         guard let pendingText else { panel.show("No pending text"); return }
@@ -1040,6 +1045,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         return .terminateLater
     }
     func applicationWillTerminate(_ notification: Notification) {
+        serverHealth.stop()
         debugTimer?.invalidate(); debugTimer=nil
         modifierTrigger?.stop(); cancel()
         if workflowCreated {
@@ -1104,11 +1110,9 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
                 try? await Task.sleep(nanoseconds:300_000_000)
             } else {
                 let clipboard=SystemClipboard()
-                let before=try? clipboard.snapshot() // Opaque bytes stay in-process only.
-                let result=await PasteTransaction(clipboard:clipboard).insert(synthetic,validate:validateProbe,dispatch:{ postPaste(to:pid) })
+                let result=await PasteTransaction(clipboard:clipboard).insert(synthetic,validate:validateProbe,dispatch:{ postPasteAtCurrentFocus() })
                 print("Paste probe dispatched=\(result == .dispatched)")
-                let restored=try? clipboard.snapshot()
-                print("Clipboard restored to opaque original: \(before != nil && before == restored)")
+                print("Clipboard retains synthetic transcript: \(NSPasteboard.general.string(forType:.string) == synthetic)")
             }
             var after:CFTypeRef?
             AXUIElementCopyAttributeValue(target,kAXValueAttribute as CFString,&after)

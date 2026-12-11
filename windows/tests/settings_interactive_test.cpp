@@ -60,6 +60,7 @@ struct Fake {
         std::optional<TriggerBinding> cancellation;
     };
     std::vector<AppliedShortcuts> applied;
+    bool save_fails = false;
     std::optional<WinPreferences> saved;
     int save_calls = 0;
     int privacy_calls = 0;
@@ -94,8 +95,9 @@ struct Fake {
             ++suspend_calls;
         };
         services.save = [this](const WinPreferences &preferences) {
-            saved.emplace(preferences);
             ++save_calls;
+            if (save_fails) return false;
+            saved.emplace(preferences);
             return true;
         };
         services.open_microphone_privacy = [this] { ++privacy_calls; };
@@ -166,6 +168,7 @@ void select_combo(HWND combo, const std::wstring &label) {
     for (size_t i = 0; i < items.size(); ++i) {
         if (items[i] == label) {
             SendMessageW(combo, CB_SETCURSEL, i, 0);
+            SendMessageW(GetParent(combo), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(combo), CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
             return;
         }
     }
@@ -245,18 +248,17 @@ std::vector<std::string> check_automation(const SettingsWindow &window) {
         const wchar_t *name;
     };
     const std::vector<Expect> expectations{
-        {item(window, SettingsControl::endpoint_edit), L"Lemonade endpoint"},
+        {item(window, SettingsControl::endpoint_edit), L"Server endpoint"},
         {item(window, SettingsControl::asr_combo), L"Transcription model"},
         {item(window, SettingsControl::cleanup_combo), L"Cleanup model"},
+
         {item(window, SettingsControl::prompt_edit), L"Cleanup prompt"},
         {item(window, SettingsControl::shortcut_combo), L"Shortcut"},
         {item(window, SettingsControl::recorder_edit), L"Custom shortcut"},
         {item(window, SettingsControl::cancellation_recorder_edit), L"Cancel dictation"},
-        {item(window, SettingsControl::insert_combo), L"Insert into"},
         {item(window, SettingsControl::microphone_combo), L"Microphone"},
         {item(window, SettingsControl::refresh_button), L"Refresh models"},
-        {item(window, SettingsControl::save_button), L"Save"},
-        {item(window, SettingsControl::cancel_button), L"Cancel"},
+        {item(window, SettingsControl::advanced_button), L"Advanced…"},
     };
     const HWND status = item(window, SettingsControl::status);
     std::vector<std::string> failures;
@@ -336,7 +338,7 @@ int main() {
     check_common_controls_v6();
 
     Fake fake;
-    WinPreferences initial{"http://127.0.0.1:13305/v1", "whisper-old", "llama", "Clean up.\nKeep meaning.", false,
+    WinPreferences initial{"http://127.0.0.1:13305/v1", "whisper-old", "llama", "Clean up.\nKeep meaning.",
         default_trigger(), L""};
     {
         SettingsWindow window(GetModuleHandleW(nullptr), fake.services(), kDefaultPrompt);
@@ -352,28 +354,38 @@ int main() {
         CHECK(elapsed < std::chrono::milliseconds(200));
         std::printf("Settings visible after %lld ms\n",
             static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()));
-        CHECK(text_of(item(window, SettingsControl::status)) == L"Loading models from Lemonade\u2026");
+        const auto prerequisite = text_of(item(window, SettingsControl::endpoint_hint));
+        CHECK(prerequisite.find(L"Checking server") != std::wstring::npos);
+        window.set_server_health(LV_SERVER_HEALTH_CONNECTED);
+        CHECK(text_of(item(window, SettingsControl::endpoint_hint)).find(L"Server connected") != std::wstring::npos);
+        window.set_server_health(LV_SERVER_HEALTH_DISCONNECTED);
+        const auto disconnected = text_of(item(window, SettingsControl::endpoint_hint));
+        CHECK(disconnected.find(L"Could not connect") != std::wstring::npos);
+        CHECK(disconnected.find(L"Lemonade or another compatible OpenAI server") != std::wstring::npos);
+        CHECK(!IsWindowVisible(item(window, SettingsControl::routing_note)));
+        CHECK(text_of(item(window, SettingsControl::status)) == L"Loading models from server\u2026");
         CHECK(combo_items(item(window, SettingsControl::asr_combo)) == std::vector<std::wstring>{L"whisper-old"});
         CHECK(fake.endpoints == std::vector<std::string>{"http://127.0.0.1:13305/v1"});
         CHECK(text_of(item(window, SettingsControl::endpoint_edit)) == L"http://127.0.0.1:13305/v1");
         CHECK(text_of(item(window, SettingsControl::prompt_edit)) == L"Clean up.\r\nKeep meaning.");
         CHECK(combo_selected(item(window, SettingsControl::shortcut_combo)) == L"Alt twice");
         CHECK(text_of(item(window, SettingsControl::cancellation_recorder_edit)) == L"Not set");
-        CHECK(combo_selected(item(window, SettingsControl::insert_combo)) == L"Original field (recommended)");
         CHECK(combo_items(item(window, SettingsControl::microphone_combo))
             == (std::vector<std::wstring>{L"System default", L"Desk mic", L"Headset"}));
         CHECK(combo_selected(item(window, SettingsControl::microphone_combo)) == L"System default");
+        CHECK(combo_items(item(window, SettingsControl::execution_combo)).size() == 3);
+        CHECK(combo_selected(item(window, SettingsControl::execution_combo)) == L"Lemonade (thinking off)");
 
         // Models arrive; the missing saved selection is preserved and flagged.
         CHECK(pump_until([&] {
-            return text_of(item(window, SettingsControl::status)) != L"Loading models from Lemonade\u2026";
+            return text_of(item(window, SettingsControl::status)) != L"Loading models from server\u2026";
         }));
         CHECK(combo_items(item(window, SettingsControl::asr_combo))
-            == (std::vector<std::wstring>{L"whisper-a", L"whisper-b", L"(unavailable) whisper-old"}));
+            == (std::vector<std::wstring>{L"whisper-a (installed)", L"whisper-b (installed)", L"(unavailable) whisper-old"}));
         CHECK(combo_selected(item(window, SettingsControl::asr_combo)) == L"(unavailable) whisper-old");
         CHECK(combo_items(item(window, SettingsControl::cleanup_combo))
-            == (std::vector<std::wstring>{L"gpt-x (remote via Lemonade)", L"llama"}));
-        CHECK(combo_selected(item(window, SettingsControl::cleanup_combo)) == L"llama");
+            == (std::vector<std::wstring>{L"gpt-x (remote via server)", L"llama (installed)"}));
+        CHECK(combo_selected(item(window, SettingsControl::cleanup_combo)) == L"llama (installed)");
         CHECK(text_of(item(window, SettingsControl::status)) == L"2 transcription models and 2 cleanup models available.");
 
         // Single instance.
@@ -386,31 +398,38 @@ int main() {
         fake.plan.push_back({500, models({{"stale-asr", true, false, false}, {"stale-cleanup", false, true, false}})});
         fake.plan.push_back({30, models({{"fresh-asr", true, false, false}, {"llama", false, true, false}})});
         click(window, SettingsControl::refresh_button);
-        CHECK(text_of(item(window, SettingsControl::status)) == L"Loading models from Lemonade\u2026");
+        CHECK(text_of(item(window, SettingsControl::status)) == L"Loading models from server\u2026");
         click(window, SettingsControl::refresh_button);
         pump_for(800);
         CHECK(combo_items(item(window, SettingsControl::asr_combo))
-            == (std::vector<std::wstring>{L"fresh-asr", L"(unavailable) whisper-old"}));
-        CHECK(combo_items(item(window, SettingsControl::cleanup_combo)) == std::vector<std::wstring>{L"llama"});
+            == (std::vector<std::wstring>{L"fresh-asr (installed)", L"(unavailable) whisper-old"}));
+        CHECK(combo_items(item(window, SettingsControl::cleanup_combo)) == std::vector<std::wstring>{L"llama (installed)"});
 
         // Error state keeps the last inventory.
         fake.plan.push_back({20, SettingsCatalogResult{SettingsCatalogResult::Status::network, {}, L""}});
         click(window, SettingsControl::refresh_button);
         CHECK(pump_until([&] {
-            return text_of(item(window, SettingsControl::status)).find(L"Lemonade unavailable at http://127.0.0.1:13305/v1")
+            return text_of(item(window, SettingsControl::status)).find(L"Server unavailable at http://127.0.0.1:13305/v1")
                 == 0;
         }));
-        CHECK(combo_items(item(window, SettingsControl::asr_combo)).front() == L"fresh-asr");
+        CHECK(combo_items(item(window, SettingsControl::asr_combo)).front() == L"fresh-asr (installed)");
 
-        // Tab order follows the visual order and wraps.
+        // Tab order follows native child creation order and wraps. All three
+        // visible, enabled setup actions sit between cleanup execution and the
+        // cleanup prompt, including Cancel setup (an idle no-op).
         const std::vector<SettingsControl> order{SettingsControl::endpoint_edit, SettingsControl::refresh_button,
-            SettingsControl::asr_combo, SettingsControl::cleanup_combo, SettingsControl::prompt_edit,
+            SettingsControl::asr_combo, SettingsControl::cleanup_combo,
+            SettingsControl::install_asr_button, SettingsControl::install_cleanup_button,
+            SettingsControl::cancel_install_button, SettingsControl::prompt_edit,
             SettingsControl::reset_prompt_button, SettingsControl::shortcut_combo, SettingsControl::recorder_edit,
             SettingsControl::cancellation_recorder_edit, SettingsControl::cancellation_clear_button,
-            SettingsControl::insert_combo, SettingsControl::microphone_combo, SettingsControl::privacy_button,
-            SettingsControl::save_button, SettingsControl::cancel_button, SettingsControl::endpoint_edit};
+            SettingsControl::microphone_combo, SettingsControl::privacy_button,
+            SettingsControl::advanced_button, SettingsControl::endpoint_edit};
         for (size_t i = 0; i + 1 < order.size(); ++i) {
+            CHECK(IsWindowVisible(item(window, order[i])));
+            CHECK(IsWindowEnabled(item(window, order[i])));
             CHECK(GetNextDlgTabItem(window.hwnd(), item(window, order[i]), FALSE) == item(window, order[i + 1]));
+            CHECK(GetNextDlgTabItem(window.hwnd(), item(window, order[i + 1]), TRUE) == item(window, order[i]));
         }
 
         const auto failures = check_automation(window);
@@ -425,18 +444,60 @@ int main() {
         }
         std::printf("dark mode: %s\n", window.dark_mode_active() ? "on" : "off");
 
-        // Validation keeps the window open and explains.
+        // Invalid endpoint drafts do not block unrelated selections.
         SetWindowTextW(item(window, SettingsControl::endpoint_edit), L"");
-        click(window, SettingsControl::save_button);
+        pump_for(400);
         CHECK(window.is_open() && fake.save_calls == 0);
-        CHECK(text_of(item(window, SettingsControl::status)).find(L"Enter the Lemonade endpoint") == 0);
-        SetWindowTextW(item(window, SettingsControl::endpoint_edit), L"http://localhost:13305/v1");
-        pump_once();
-        CHECK(text_of(item(window, SettingsControl::status)).find(L"Endpoint changed.") == 0);
+        CHECK(text_of(item(window, SettingsControl::endpoint_error)).find(L"Enter the server endpoint") == 0);
+        select_combo(item(window, SettingsControl::microphone_combo), L"Headset");
+        CHECK(fake.saved && fake.saved->capture_device_id == L"{dev2}");
+        CHECK(fake.saved->endpoint == initial.endpoint);
 
-        SetWindowTextW(item(window, SettingsControl::prompt_edit), L"x");
-        click(window, SettingsControl::reset_prompt_button);
-        CHECK(text_of(item(window, SettingsControl::prompt_edit)) == L"Default prompt line 1\r\nline 2");
+        // Text is debounced; closing immediately flushes the latest valid draft.
+        SetWindowTextW(item(window, SettingsControl::endpoint_edit), L"http://localhost:13305/v1");
+        SetWindowTextW(item(window, SettingsControl::prompt_edit), L"A custom prompt");
+        window.close();
+        CHECK(!window.is_open());
+        CHECK(fake.saved->endpoint == "http://localhost:13305/v1");
+        CHECK(fake.saved->cleanup_prompt == "A custom prompt");
+        const auto saved = *fake.saved;
+        window.show(saved);
+        CHECK(!IsWindowVisible(item(window, SettingsControl::execution_combo)));
+        CHECK(!IsWindowVisible(item(window, SettingsControl::routing_note)));
+        click(window, SettingsControl::advanced_button);
+        CHECK(IsWindowVisible(item(window, SettingsControl::execution_combo)));
+        CHECK(IsWindowVisible(item(window, SettingsControl::routing_note)));
+        CHECK(!text_of(item(window, SettingsControl::routing_note)).empty());
+        select_combo(item(window, SettingsControl::execution_combo), L"Lemonade (server default)");
+        CHECK(fake.saved->cleanup_thinking == LV_CLEANUP_THINKING_SERVER_DEFAULT);
+        select_combo(item(window, SettingsControl::execution_combo), L"Compatible server (server default)");
+        CHECK(fake.saved->cleanup_backend == LV_CLEANUP_BACKEND_GENERIC);
+        CHECK(fake.saved->cleanup_thinking == LV_CLEANUP_THINKING_SERVER_DEFAULT);
+
+        // Binding rejection preserves the last working trigger while other fields save.
+        fake.apply_fails = true;
+        select_combo(item(window, SettingsControl::shortcut_combo), L"Left Alt once");
+        CHECK(fake.saved->trigger == saved.trigger);
+        CHECK(text_of(item(window, SettingsControl::shortcut_error)).find(L"already registered") != std::wstring::npos);
+        fake.apply_fails = false;
+        select_combo(item(window, SettingsControl::shortcut_combo), L"Right Ctrl once");
+        CHECK(fake.saved->trigger.kind == TriggerKind::single_tap);
+        CHECK(fake.saved->trigger.tap_side == LV_KEY_SIDE_RIGHT);
+        CHECK(window.is_open());
+
+        // A write failure preserves the active and saved settings; a later edit retries.
+        const auto before_failure = *fake.saved;
+        fake.save_fails = true;
+        select_combo(item(window, SettingsControl::shortcut_combo), L"Left Shift once");
+        CHECK(fake.saved->trigger == before_failure.trigger);
+        CHECK(fake.applied.back().trigger == before_failure.trigger);
+        CHECK(text_of(item(window, SettingsControl::status)).find(L"Changes could not be saved") == 0);
+        fake.save_fails = false;
+        focus(window, SettingsControl::recorder_edit);
+        send_keys(window.hwnd(), {{VK_CONTROL, false}, {VK_SHIFT, false}, {'K', false}, {'K', true},
+            {VK_SHIFT, true}, {VK_CONTROL, true}});
+        CHECK(pump_until([&] { return fake.saved->trigger == combination(MOD_CONTROL | MOD_SHIFT, 'K'); }));
+        CHECK(!fake.suspended);
         click(window, SettingsControl::privacy_button);
         CHECK(fake.privacy_calls == 1);
 
@@ -451,34 +512,6 @@ int main() {
         window.set_shortcuts_editable(true);
         CHECK(IsWindowEnabled(item(window, SettingsControl::cancellation_recorder_edit)));
 
-        // Recording: Alt+letter is recorded, not treated as a mnemonic (Alt+S would Save).
-        focus(window, SettingsControl::recorder_edit);
-        CHECK(fake.suspended);
-        CHECK(text_of(item(window, SettingsControl::recorder_edit)) == settings::kRecorderPrompt);
-        send_keys(window.hwnd(), {{VK_MENU, false}, {'S', false}, {'S', true}, {VK_MENU, true}});
-        CHECK(window.is_open() && fake.save_calls == 0);
-        CHECK(combo_selected(item(window, SettingsControl::shortcut_combo)) == L"Alt+S");
-        CHECK(!fake.suspended);
-
-        focus(window, SettingsControl::recorder_edit);
-        CHECK(fake.suspended);
-        send_keys(window.hwnd(), {{VK_CONTROL, false}, {VK_SHIFT, false}, {'K', false}, {'K', true},
-                                     {VK_SHIFT, true}, {VK_CONTROL, true}});
-        CHECK(pump_until([&] {
-            return combo_selected(item(window, SettingsControl::shortcut_combo)) == L"Ctrl+Shift+K";
-        }));
-        CHECK(!fake.suspended);
-        CHECK(GetFocus() == item(window, SettingsControl::shortcut_combo));
-        CHECK(text_of(item(window, SettingsControl::recorder_edit)) == L"Ctrl+Shift+K");
-
-        // Esc cancels recording only, leaving the window and binding alone.
-        focus(window, SettingsControl::recorder_edit);
-        send_keys(window.hwnd(), {{VK_ESCAPE, false}, {VK_ESCAPE, true}});
-        CHECK(window.is_open());
-        CHECK(GetFocus() == item(window, SettingsControl::shortcut_combo));
-        CHECK(combo_selected(item(window, SettingsControl::shortcut_combo)) == L"Ctrl+Shift+K");
-        CHECK(!fake.suspended);
-
         // A bare Escape leaves cancellation unset; only a held modifier plus
         // Escape is captured. Clear removes an opt-in value again.
         focus(window, SettingsControl::cancellation_recorder_edit);
@@ -489,59 +522,20 @@ int main() {
         send_keys(window.hwnd(), {{VK_SHIFT, false}, {VK_ESCAPE, false}, {VK_ESCAPE, true}, {VK_SHIFT, true}});
         CHECK(text_of(item(window, SettingsControl::cancellation_recorder_edit)) == L"Shift+Esc");
         CHECK(!fake.suspended);
+        CHECK(fake.saved->cancellation == std::optional<TriggerBinding>{combination(MOD_SHIFT, VK_ESCAPE)});
+        CHECK(fake.applied.back().cancellation == fake.saved->cancellation);
         click(window, SettingsControl::cancellation_clear_button);
+        CHECK(!fake.saved->cancellation);
         CHECK(text_of(item(window, SettingsControl::cancellation_recorder_edit)) == L"Not set");
         focus(window, SettingsControl::cancellation_recorder_edit);
         send_keys(window.hwnd(), {{VK_SHIFT, false}, {VK_ESCAPE, false}, {VK_ESCAPE, true}, {VK_SHIFT, true}});
         CHECK(text_of(item(window, SettingsControl::cancellation_recorder_edit)) == L"Shift+Esc");
-        // Shift alone plus a key is rejected and recording continues.
-        focus(window, SettingsControl::recorder_edit);
-        send_keys(window.hwnd(), {{VK_SHIFT, false}, {'Q', false}, {'Q', true}, {VK_SHIFT, true}});
-        CHECK(fake.suspended);
-        CHECK(text_of(item(window, SettingsControl::status)).find(L"A shortcut needs Ctrl, Alt or Windows") == 0);
-        focus(window, SettingsControl::endpoint_edit);
-        CHECK(!fake.suspended);
-
-        select_combo(item(window, SettingsControl::asr_combo), L"fresh-asr");
-        select_combo(item(window, SettingsControl::insert_combo), L"Field focused when processing finishes");
-        select_combo(item(window, SettingsControl::microphone_combo), L"Headset");
-
-        // Enter = Save. A shortcut the app cannot register aborts the save.
-        fake.apply_fails = true;
-        focus(window, SettingsControl::endpoint_edit);
-        send_keys(window.hwnd(), {{VK_RETURN, false}, {VK_RETURN, true}});
-        CHECK(window.is_open() && fake.save_calls == 0);
-        CHECK(fake.applied.size() == 1 && fake.applied[0].trigger == combination(MOD_CONTROL | MOD_SHIFT, 'K'));
-        CHECK(fake.applied[0].cancellation == std::optional<TriggerBinding>{combination(MOD_SHIFT, VK_ESCAPE)});
-        CHECK(text_of(item(window, SettingsControl::status)).find(L"already registered by another app")
-            != std::wstring::npos);
-
-        fake.apply_fails = false;
-        focus(window, SettingsControl::endpoint_edit);
-        send_keys(window.hwnd(), {{VK_RETURN, false}, {VK_RETURN, true}});
-        CHECK(pump_until([&] { return !window.is_open(); }));
-        CHECK(fake.save_calls == 1 && fake.saved);
-        const WinPreferences &saved = *fake.saved;
-        CHECK(saved.endpoint == "http://localhost:13305/v1");
-        CHECK(saved.asr_model == "fresh-asr");
-        CHECK(saved.cleanup_model == "llama");
-        CHECK(saved.cleanup_prompt == kDefaultPrompt);
-        CHECK(saved.insert_current_target);
-        CHECK(saved.trigger == combination(MOD_CONTROL | MOD_SHIFT, 'K'));
-        CHECK(saved.cancellation == std::optional<TriggerBinding>{combination(MOD_SHIFT, VK_ESCAPE)});
-        CHECK(saved.capture_device_id == L"{dev2}");
-        CHECK(!fake.suspended);
-
-        // Esc = Cancel, and a refresh finishing after close is ignored.
-        fake.plan.push_back({200, models({{"late", true, true, false}})});
-        window.show(saved);
-        CHECK(window.is_open());
-        CHECK(combo_selected(item(window, SettingsControl::shortcut_combo)) == L"Ctrl+Shift+K");
-        CHECK(combo_selected(item(window, SettingsControl::microphone_combo)) == L"Headset");
+        click(window, SettingsControl::reset_prompt_button);
+        pump_for(400);
+        CHECK(fake.saved->cleanup_prompt == kDefaultPrompt);
         focus(window, SettingsControl::prompt_edit);
         send_keys(window.hwnd(), {{VK_ESCAPE, false}, {VK_ESCAPE, true}});
         CHECK(pump_until([&] { return !window.is_open(); }));
-        CHECK(fake.save_calls == 1);
         pump_for(400);
         g_window = nullptr;
     }

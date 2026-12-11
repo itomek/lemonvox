@@ -2,7 +2,7 @@
 
 ## Purpose
 
-LemonVox turns speech into text in the desktop app being used. It provides a small recording interface and sends transcription and cleanup requests to a configured Lemonade server.
+LemonVox turns speech into text in the desktop app being used. It provides a small recording interface and sends transcription and cleanup requests to a configured Lemonade or another compatible OpenAI API server running separately. Current implementations accept local and remote HTTP/HTTPS endpoints ending in /v1 and require transcription, chat completion, and compatible model-discovery metadata. OpenAI chat compatibility alone does not establish compatibility.
 
 The first milestone is a usable macOS app. Windows and Ubuntu are planned ports; the shared pipeline should make further community ports practical.
 
@@ -15,11 +15,11 @@ The first milestone is a usable macOS app. Windows and Ubuntu are planned ports;
 5. It sends the transcript and a configurable cleanup prompt to the selected language model through Lemonade.
 6. It inserts the cleaned text into the target field and returns to idle. Insertion leaves submission to the person dictating.
 
-Cancellation stops the current operation and discards its pending result. The compact indicator has one direct control, **X**, which cancels and discards; a separately configurable cancellation shortcut does the same only while an operation is active. The cancellation shortcut must never consume keys while LemonVox is idle. Each recording has one result; late responses from a canceled operation must be ignored.
+Cancellation stops the current operation and discards its pending result. The compact indicator shows Stop and X while recording. Stop finishes capture like the dictation shortcut. X and the separately configurable cancellation shortcut discard the active operation. By default, macOS supports holding Right Command while pressing Escape; a saved custom cancellation shortcut replaces that gesture. Other platforms should document their supported cancellation gesture and any platform limits. The cancellation shortcut must never consume keys while LemonVox is idle. Each recording has one result; late responses from a canceled operation must be ignored.
 
 ### Target field
 
-The Mac prototype defaults to the original field while it remains focused in the same app. Settings also offers the field selected when processing finishes; broader app validation will refine this policy. If the destination cannot be established safely, offer an explicit copy action for manual paste.
+macOS and Ubuntu paste the completed transcript once into whatever currently has keyboard focus. Moving the cursor or switching applications during recording or processing changes the destination. No recognized editable or Accessibility field is required, including when no field is selected; the destination handles the ordinary paste. Keep focus where the person put it and never send Enter. The transcript replaces the clipboard and follows its normal lifetime. Offer Copy only when clipboard access or native paste dispatch is unavailable. macOS waits up to five seconds for held shortcut modifiers to be released, with cancellation active throughout. The original-field versus completion-field preference is removed on macOS and Ubuntu; previously saved values have no effect. Windows retains its existing targeting policy pending issue #80.
 
 ### Cleanup
 
@@ -29,13 +29,17 @@ For example, “um send Alex the 14 invoices on Friday” should become “Send 
 
 ## Configuration and data
 
-Settings provide the Lemonade endpoint, ASR model, cleanup model, cleanup prompt, separate dictation and cancellation shortcuts, appearance, and target policy. The Mac dictation default is Command twice, with configurable regular combinations and modifier double taps; its cancellation default is Command-Escape. Windows and Ubuntu are planned to default to Alt twice for dictation and must provide an equivalent configurable cancellation action in their native settings. Dictation and cancellation choices must be distinct.
+Settings provide the Lemonade endpoint, ASR model, cleanup model, cleanup prompt, separate dictation and cancellation shortcuts, and appearance. Windows retains its existing target policy. The Mac dictation default is Command twice, with configurable regular combinations and modifier double taps; its cancellation default is Right Command–Escape. Windows and Ubuntu are planned to default to Alt twice for dictation and must provide an equivalent configurable cancellation action in their native settings. Dictation and cancellation choices must be distinct.
+
+The native app monitors its saved endpoint independently of Settings. Shared core policy schedules a lightweight models-API check every ten seconds with a three-second deadline. Settings shows neutral checking, green API connectivity, or a red failure plus the server prerequisite. Selected-model readiness is separate; health checks do not run inference or send audio. Endpoint changes and shutdown invalidate pending health results.
 
 Appearance choices are Auto, Light, and Dark. Auto follows the OS setting; native shells use their platform semantic colors and controls rather than application-specific color treatments.
 
+Model setup distinguishes server installation, model download and loading installed files into memory. Missing transcription or cleanup models require an explicit setup action with download consent, progress and cancellation/retry feedback. Shared core policy validates catalog membership, capabilities and supported management requests; native Settings render that policy. Health checks, launch and ordinary dictation never authorize installation. Generic compatible servers provide setup through their own management interface. See [model setup](model-setup.md).
+
 Local inference is preferred. Lemonade manages model loading, inference, GPU acceleration, and provider routing. An explicitly configured provider can be reached through Lemonade; settings should make the selected endpoint and routing implications clear.
 
-Audio and transcripts are transient in the first version. Keep them in memory where practical, clean up temporary audio on completion or cancellation, and keep dictated content out of logs. Settings persist locally. Any future saved dictation data stays on the person's machine by default. Server-side retention depends on the configured Lemonade deployment and provider.
+Audio and in-process transcripts are transient in the first version; a pasted or explicitly copied transcript remains on the desktop clipboard. Keep them in memory where practical, clean up temporary audio on completion or cancellation, and keep dictated content out of logs. Settings persist locally. Any future saved dictation data stays on the person's machine by default. Server-side retention depends on the configured Lemonade deployment and provider.
 
 ## Proposed implementation
 
@@ -43,7 +47,7 @@ The Mac prototype uses a native **Swift/AppKit shell and a small C++ core** expo
 
 The [shared-core boundary](shared-core.md) records the adapter ownership, callback, ABI and portable-build contract for the incremental extraction.
 
-Keep the shared boundary small. Windows and Ubuntu can provide native adapters around that core as their integration work begins. The current prototype accepts loopback Lemonade endpoints and already-downloaded local transcription models and local or remote-backed cleanup models exposed by Lemonade. Model loading remains with Lemonade.
+Keep the shared boundary small. Windows and Ubuntu can provide native adapters around that core as their integration work begins. The current prototype accepts local or remote HTTP/HTTPS server endpoints and already-downloaded local transcription models and local or remote-backed cleanup models exposed by Lemonade. Model loading remains with Lemonade.
 
 The documented Lemonade requests are multipart WAV audio to `POST /v1/audio/transcriptions` and transcript cleanup through `POST /v1/chat/completions`. Verify request formats, model selection, errors, and cancellation against the Lemonade version used for development. Validate each server/provider combination used for release.
 
@@ -61,7 +65,9 @@ Capture audio, transcribe through Lemonade, apply configurable conservative clea
 
 ### 3. Bring the same workflow to Windows and Ubuntu
 
-Reuse the pipeline and settings; implement and test each platform's shortcut, indicator, capture, permissions, insertion, and packaging. Each native shell must finish capture with the configured dictation shortcut, cancel/discard with X and its configurable cancellation shortcut, preserve idle keyboard delivery, expose Auto/Light/Dark in native settings, and use platform semantic styling. On Ubuntu, validate GNOME Wayland separately from X11. Investigate portal/compositor integration and provide an explicit manual-paste path where automatic insertion is unavailable. Report support by tested desktop/session rather than assuming framework support proves OS integration.
+Reuse the pipeline and settings; implement and test each platform's shortcut, indicator, capture, permissions, insertion, and packaging. Each native shell must finish capture with Stop or the configured dictation shortcut, cancel/discard with X and its configurable cancellation shortcut, preserve idle keyboard delivery, expose Auto/Light/Dark in native settings, and use platform semantic styling. Ubuntu targets Ubuntu 24.04 and newer on GNOME Wayland; X11, older Ubuntu versions and other distributions are outside scope. Investigate portal/compositor integration and provide an explicit manual-paste path where automatic insertion is unavailable. Report support by tested desktop/session rather than assuming framework support proves OS integration.
+
+Windows distribution is part of this milestone. Publish a launchable x64 EXE and installer ZIP on GitHub Releases and submit the WinGet community package as `LemonVox.LemonVox`. Verify install, launch, upgrade with settings retained, and uninstall. Record source/version/checksum correspondence and the separate Lemonade prerequisite. Microsoft Store publication and Partner Center registration are not required; MSIX tooling remains optional. See [Windows distribution](../windows/DISTRIBUTION.md) for the current release path and validation gates.
 
 ## Technical references
 

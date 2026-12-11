@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -18,7 +19,6 @@
 
 namespace lemonvox::win {
 
-class TargetProbe;
 class TargetTable;
 
 struct InsertionOptions {
@@ -34,12 +34,12 @@ struct InsertionOptions {
     std::function<bool()> before_send;
 };
 
-// Windows InsertionAdapter: identifies the focused field with Win32 and UI
-// Automation and inserts by pasting through a clipboard transaction.
+// Windows InsertionAdapter: dispatches Ctrl+V at current keyboard focus.
+// Operation tokens never identify an HWND or accessibility element.
 //
-// Every native call runs on one worker thread that owns a COM MTA apartment,
-// the UI Automation client and a message-only clipboard owner window. Entry
-// points only queue work, so the UI thread is never blocked by a target.
+// Native work runs on one worker thread with a COM MTA apartment and a
+// message-only clipboard owner window. Entry points only queue work, so the
+// UI thread is never blocked by clipboard access.
 // Each request completes exactly once through Executor::post unless
 // shutdown() ran first. shutdown() must be called on the executor thread; it
 // waits for the worker and guarantees that no callback runs afterwards.
@@ -65,9 +65,10 @@ public:
     // release the operation's tokens; a new capture also drops older tokens.
     void release(OperationId operation);
     std::size_t token_count() const;
+    bool clipboard_busy() const { return pending_inserts_.load() != 0; }
 
 private:
-    using Job = std::function<void(TargetProbe &)>;
+    using Job = std::function<void()>;
 
     bool enqueue(Job job);
     void run_worker();
@@ -76,7 +77,7 @@ private:
     // cancellable and the operation is canceled.
     bool wait(DWORD milliseconds, OperationId operation, bool cancellable);
     bool modifiers_released(OperationId operation, AdapterError &error);
-    AdapterError run_insert(TargetProbe &probe, OperationId operation, TargetToken token, const std::string &text);
+    AdapterError run_insert(OperationId operation, TargetToken token, const std::string &text);
     void post(TargetCompletion completion, OperationId operation, TargetResult result);
     void post(VoidCompletion completion, OperationId operation, Completion result);
 
@@ -89,6 +90,10 @@ private:
     std::deque<Job> jobs_;
     std::set<OperationId> canceled_;
     OperationId newest_operation_ = 0;
+    // Nonzero until canceled or committed to SendInput. Never hold a mutex
+    // across SendInput: the global keyboard hook runs on the UI thread.
+    std::atomic<OperationId> pending_dispatch_{0};
+    std::atomic<unsigned> pending_inserts_{0};
     bool stopping_ = false;
     bool shut_down_ = false;
     HANDLE wake_ = nullptr;

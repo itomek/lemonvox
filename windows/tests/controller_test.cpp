@@ -5,7 +5,9 @@
 #include <windows.h>
 
 #include <cassert>
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace lemonvox;
@@ -26,14 +28,17 @@ struct FakeCapture final : CaptureAdapter {
     Executor &executor;
     std::vector<std::uint8_t> wav;
     AdapterError start_error = AdapterError::none;
+    int stops = 0;
+    int cancels = 0;
     explicit FakeCapture(Executor &e) : executor(e) {}
     void start(OperationId op, VoidCompletion done) override {
         executor.post([op, done, error = start_error] { done(op, {error}); });
     }
     void stop(OperationId op, BytesCompletion done) override {
+        ++stops;
         executor.post([op, done, bytes = wav] { done(op, {AdapterError::none, bytes}); });
     }
-    void cancel(OperationId) override {}
+    void cancel(OperationId) override { ++cancels; }
     void shutdown() override {}
 };
 
@@ -42,19 +47,22 @@ struct FakeTransport final : ByteTransport {
     Executor &executor;
     std::vector<std::string> paths;
     bool network_down = false;
+    bool defer_models = false;
+    std::function<void()> models_response;
     explicit FakeTransport(Executor &e) : executor(e) {}
     void send(OperationId op, TransportRequest request, TransportCompletion done) override {
         paths.push_back(request.url);
+        const bool is_models = request.url.find("/models") != std::string::npos;
         TransportResponse response;
         if (network_down) {
             response.error = AdapterError::network;
         } else {
             response.status = 200;
             std::string body;
-            if (request.url.find("/models") != std::string::npos) {
+            if (is_models) {
                 body = R"({"object":"list","data":[)"
-                    R"({"id":"asr","object":"model","owned_by":"lemonade","recipe":"whispercpp","downloaded":true,"labels":["transcription"]},)"
-                    R"({"id":"llm","object":"model","owned_by":"lemonade","recipe":"llamacpp","downloaded":true,"labels":["chat"]}]})";
+                    R"({"id":"asr","object":"model","owned_by":"fixture","recipe":"whispercpp","downloaded":true,"labels":["transcription"]},)"
+                    R"({"id":"llm","object":"model","owned_by":"fixture","recipe":"llamacpp","downloaded":true,"labels":["chat"]}]})";
             } else if (request.url.find("/audio/transcriptions") != std::string::npos) {
                 body = R"({"text":"um hello world"})";
             } else {
@@ -62,7 +70,19 @@ struct FakeTransport final : ByteTransport {
             }
             response.bytes.assign(body.begin(), body.end());
         }
-        executor.post([op, done, response] { done(op, response); });
+        auto finish = [op, done, response] { done(op, response); };
+        if (is_models && defer_models) {
+            assert(!models_response);
+            models_response = std::move(finish);
+        } else {
+            executor.post(std::move(finish));
+        }
+    }
+    void respond_to_models() {
+        assert(models_response);
+        auto finish = std::move(models_response);
+        models_response = {};
+        executor.post(std::move(finish));
     }
     void cancel(OperationId) override {}
     void shutdown() override {}
@@ -71,22 +91,24 @@ struct FakeTransport final : ByteTransport {
 struct FakeInsertion final : InsertionAdapter {
     Executor &executor;
     bool matches = true;
-    bool secure_at_start = false;
+    AdapterError insert_error = AdapterError::none;
+    int insert_calls = 0;
     std::string inserted;
     explicit FakeInsertion(Executor &e) : executor(e) {}
     void capture_original(OperationId op, TargetCompletion done) override {
         TargetResult result;
-        result.target = {{7}, true, secure_at_start, true, true};
+        result.target = {{7}, true, false, true, true};
         executor.post([op, done, result] { done(op, result); });
     }
     void inspect(OperationId op, TargetToken, TargetCompletion done) override {
         TargetResult result;
-        result.target = {{7}, true, false, matches, matches};
+        result.target = {{7}, true, false, true, matches};
         executor.post([op, done, result] { done(op, result); });
     }
     void insert(OperationId op, TargetToken, std::string text, VoidCompletion done) override {
-        inserted = text;
-        executor.post([op, done] { done(op, {}); });
+        ++insert_calls;
+        if (insert_error == AdapterError::none) inserted = text;
+        executor.post([op, done, error = insert_error] { done(op, {error}); });
     }
     void cancel(OperationId) override {}
     void shutdown() override {}
@@ -140,19 +162,45 @@ struct Harness {
 
 void full_dictation_inserts_once() {
     Harness h;
+    assert(!h.controller.has_last_transcription());
     h.controller.toggle();
     h.wait_for_phase(WorkflowPhase::recording);
     h.controller.toggle();
+    // Repeated finish actions during processing must not process twice.
+    h.controller.toggle();
+    assert(!h.controller.stop());
     pump_until(h.inserted);
     assert(h.inserted && !h.failed);
     assert(h.insertion.inserted == "Hello world.");
     assert(h.phases.front() == WorkflowPhase::preparing && h.phases.back() == WorkflowPhase::idle);
     assert(!h.controller.has_pending_text());
+    assert(h.controller.has_last_transcription());
+    std::string recovered;
+    assert(!h.controller.copy_last_transcription([](const std::string &) { return false; }));
+    for (int i = 0; i < 2; ++i) {
+        assert(h.controller.copy_last_transcription([&](const std::string &text) { recovered = text; return true; }));
+        assert(recovered == "Hello world.");
+    }
+    h.controller.cancel();
+    assert(h.controller.has_last_transcription());
+    assert(h.capture.stops == 1 && h.insertion.insert_calls == 1);
+    h.controller.shutdown();
+    assert(!h.controller.has_last_transcription());
 }
 
-void changed_target_offers_copy() {
+void stop_button_finishes_once() {
     Harness h;
-    h.insertion.matches = false;
+    h.controller.toggle();
+    h.wait_for_phase(WorkflowPhase::recording);
+    assert(h.controller.stop());
+    assert(!h.controller.stop());
+    pump_until(h.inserted);
+    assert(h.inserted && h.capture.stops == 1 && h.insertion.insert_calls == 1);
+}
+
+void failed_dispatch_offers_copy() {
+    Harness h;
+    h.insertion.insert_error = AdapterError::insertion_unavailable;
     h.controller.toggle();
     h.wait_for_phase(WorkflowPhase::recording);
     h.controller.toggle();
@@ -164,6 +212,8 @@ void changed_target_offers_copy() {
     }
     assert(!h.fallback.empty() && h.insertion.inserted.empty());
     assert(h.controller.has_pending_text());
+    assert(h.fallback.find(L"Paste unavailable") == 0);
+    assert(h.fallback.find(L"field") == std::wstring::npos);
     std::string copied;
     assert(h.controller.copy_pending([&](const std::string &text) { copied = text; return true; }));
     assert(copied == "Hello world." && !h.controller.has_pending_text());
@@ -172,7 +222,7 @@ void changed_target_offers_copy() {
 void invalid_configuration_fails_synchronously_with_settings_action() {
     Harness h;
     WinPreferences broken = configured();
-    broken.endpoint = "http://example.com/v1";
+    broken.endpoint = "ftp://example.com/v1";
     h.preferences.replace(broken);
     h.controller.toggle();
     assert(h.failed && h.failure.action == FailureAction::open_settings);
@@ -180,12 +230,41 @@ void invalid_configuration_fails_synchronously_with_settings_action() {
     assert(h.transport.paths.empty());
 }
 
-void unreachable_server_reports_lemonade_unavailable() {
+void unavailable_server_stops_recording_without_a_stop_trigger() {
     Harness h;
     h.transport.network_down = true;
+    h.transport.defer_models = true;
     h.controller.toggle();
+    h.wait_for_phase(WorkflowPhase::recording);
+    assert(!h.failed && h.transport.paths.size() == 1);
+    h.transport.respond_to_models();
     pump_until(h.failed);
-    assert(h.failed && h.failure.text.find(L"Lemonade unavailable") == 0);
+    assert(h.failed && h.failure.text.find(L"Server unavailable") == 0);
+    assert(h.controller.phase() == WorkflowPhase::idle);
+    assert(h.capture.stops == 0 && h.capture.cancels == 1 && h.transport.paths.size() == 1);
+}
+
+void quick_stop_waits_for_the_recordings_model_check() {
+    Harness h;
+    h.transport.defer_models = true;
+    h.controller.toggle();
+    h.wait_for_phase(WorkflowPhase::recording);
+    assert(h.controller.stop());
+    h.wait_for_phase(WorkflowPhase::transcribing);
+    assert(h.transport.paths.size() == 1 && h.capture.stops == 1 && !h.failed);
+    h.transport.respond_to_models();
+    pump_until(h.inserted);
+    assert(h.inserted && !h.failed && h.transport.paths.size() == 3);
+}
+
+void request_timeout_does_not_claim_server_is_unavailable() {
+    WorkflowFailure failure;
+    failure.source = WorkflowFailureSource::adapter;
+    failure.adapter_error = AdapterError::timeout;
+    const auto message = describe_failure(failure, CaptureProblem::none);
+    assert(message.text.find(L"Server request timed out") == 0);
+    assert(message.text.find(L"unavailable") == std::wstring::npos);
+    assert(message.action == FailureAction::open_settings);
 }
 
 void microphone_denial_maps_to_privacy_action() {
@@ -197,13 +276,15 @@ void microphone_denial_maps_to_privacy_action() {
     assert(h.failed && h.failure.action == FailureAction::open_microphone_privacy);
 }
 
-void secure_field_refuses_dictation() {
+void changed_original_does_not_block_completion_focus() {
     Harness h;
-    h.insertion.secure_at_start = true;
+    h.insertion.matches = false;
     h.controller.toggle();
-    pump_until(h.failed);
-    assert(h.failed && h.failure.text.find(L"Password field") == 0);
-    assert(h.transport.paths.empty());
+    h.wait_for_phase(WorkflowPhase::recording);
+    h.controller.toggle();
+    pump_until(h.inserted);
+    assert(h.inserted && !h.failed && h.fallback.empty());
+    assert(h.insertion.inserted == "Hello world." && h.insertion.insert_calls == 1);
 }
 
 void cancel_discards_late_results() {
@@ -234,6 +315,9 @@ void diagnostics_stay_content_free() {
     pump_until(h.inserted);
     const std::wstring log = h.controller.diagnostics().format();
     assert(log.find(L"insertion_succeeded") != std::wstring::npos);
+    assert(log.find(L"cleanup total_ms=") != std::wstring::npos);
+    assert(log.find(L"residency=unknown fidelity=unverified") != std::wstring::npos);
+    assert(log.find(L"completion_tokens=unknown") != std::wstring::npos);
     assert(log.find(L"Hello") == std::wstring::npos && log.find(L"127.0.0.1") == std::wstring::npos);
 }
 
@@ -247,11 +331,14 @@ void boundary_is_unique_and_prefixed() {
 
 int main() {
     full_dictation_inserts_once();
-    changed_target_offers_copy();
+    stop_button_finishes_once();
+    failed_dispatch_offers_copy();
     invalid_configuration_fails_synchronously_with_settings_action();
-    unreachable_server_reports_lemonade_unavailable();
+    unavailable_server_stops_recording_without_a_stop_trigger();
+    quick_stop_waits_for_the_recordings_model_check();
+    request_timeout_does_not_claim_server_is_unavailable();
     microphone_denial_maps_to_privacy_action();
-    secure_field_refuses_dictation();
+    changed_original_does_not_block_completion_focus();
     cancel_discards_late_results();
     diagnostics_stay_content_free();
     boundary_is_unique_and_prefixed();

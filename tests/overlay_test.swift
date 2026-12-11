@@ -8,10 +8,54 @@ import AppKit
         precondition(IndicatorPanel.clampedOrigin(inside, in: bounds) == inside.origin)
         precondition(IndicatorPanel.clampedOrigin(NSRect(x: 20, y: 900,
             width: IndicatorPanel.speechBarSize.width, height: IndicatorPanel.speechBarSize.height), in: bounds) ==
-            NSPoint(x: -IndicatorPanel.speechBarSize.width, y: 656))
+            NSPoint(x: -IndicatorPanel.speechBarSize.width, y: bounds.maxY - IndicatorPanel.speechBarSize.height - 120))
         precondition(IndicatorPanel.clampedOrigin(NSRect(x: -1100, y: -20,
             width: IndicatorPanel.speechBarSize.width, height: IndicatorPanel.speechBarSize.height), in: bounds) == NSPoint(x: -1000, y: 20))
-        print("PASS: panel clamping and message clearance")
+        let display = NSRect(x: -1920, y: -200, width: 1920, height: 1080)
+        let bottomDock = NSRect(x: -1920, y: -140, width: 1920, height: 996)
+        let dockOrigin = IndicatorPanel.anchoredOrigin(screenFrame: display, visibleFrame: bottomDock,
+            dockIsHidden: false, dockOrientation: "bottom")
+        precondition(dockOrigin == NSPoint(x: -1020, y: -124),
+            "The tile must center on its screen, 16 pt above a visible bottom Dock")
+        for orientation in ["bottom", "left", "right"] {
+            let origin = IndicatorPanel.anchoredOrigin(screenFrame: display, visibleFrame: bottomDock,
+                dockIsHidden: true, dockOrientation: orientation)
+            precondition(origin == NSPoint(x: -1020, y: -184),
+                "An autohidden Dock must leave the tile 16 pt above the physical screen bottom")
+        }
+        for orientation in ["left", "right"] {
+            let origin = IndicatorPanel.anchoredOrigin(screenFrame: display, visibleFrame: bottomDock,
+                dockIsHidden: false, dockOrientation: orientation)
+            precondition(origin == NSPoint(x: -1020, y: -184),
+                "A side Dock must not alter screen-centered bottom positioning")
+        }
+        // NSScreen rectangles are logical points, including on Retina displays.
+        // Exercise displays above, below and beside the primary display without
+        // applying a backing-pixel scale to the requested clearance.
+        for display in [NSRect(x: 0, y: 0, width: 1440, height: 900),
+                        NSRect(x: 1440, y: 900, width: 1920, height: 1080),
+                        NSRect(x: -1920, y: -1080, width: 1920, height: 1080)] {
+            for hidden in [false, true] {
+                for orientation in ["bottom", "left", "right"] {
+                    var visible = display.insetBy(dx: 0, dy: 24)
+                    if orientation == "bottom" {
+                        visible.origin.y += 60
+                        visible.size.height -= 60
+                    } else {
+                        visible.size.width -= 60
+                        if orientation == "left" { visible.origin.x += 60 }
+                    }
+                    let origin = IndicatorPanel.anchoredOrigin(screenFrame: display, visibleFrame: visible,
+                        dockIsHidden: hidden, dockOrientation: orientation)
+                    let anchor = !hidden && orientation == "bottom" ? visible.minY : display.minY
+                    precondition(origin.y - anchor == 16, "Automatic clearance must be 16 logical points")
+                    precondition(origin.x + 60 == display.midX, "The visible tile must center on its display")
+                    precondition(display.contains(NSRect(origin: origin, size: IndicatorPanel.speechBarSize)),
+                        "The bar and attached cancel control must fit on the anchored display")
+                }
+            }
+        }
+        print("PASS: panel clamping, message clearance and Dock-aware bottom placement")
         if CommandLine.arguments.contains("--geometry") { return }
         NSApplication.shared.setActivationPolicy(.prohibited)
         let appearancePanel = IndicatorPanel()
@@ -38,7 +82,23 @@ import AppKit
         appearancePanel.appearance = nil
         precondition(appearancePanel.messagePanel.appearance == nil)
         print("PASS: message appearance and transparency transitions")
+        let solidOverlay = appearancePanel.overlay
+        var tileColors: [CGColor] = []
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            appearancePanel.appearance = NSAppearance(named: appearance)
+            solidOverlay.applyTransparencyPreference(true)
+            tileColors.append(solidOverlay.content.layer!.backgroundColor!)
+            precondition(solidOverlay.microphone.contentTintColor == .labelColor)
+            precondition(solidOverlay.stopButton.contentTintColor == .labelColor)
+            precondition(solidOverlay.cancelButton.contentTintColor == .labelColor)
+        }
+        precondition(tileColors[0] != tileColors[1],
+            "The solid tile background must adapt between light and dark appearances")
+        solidOverlay.applyTransparencyPreference(false)
+        precondition(!solidOverlay.glass.isHidden && solidOverlay.glass.contentView === solidOverlay.content)
+        print("PASS: slim tile appearance and Reduce Transparency transitions")
         if CommandLine.arguments.contains("--appearance") { return }
+        if CommandLine.arguments.contains("--render-only") { try renderComparison(); return }
         for dark in [false, true] {
             let panel = IndicatorPanel()
             panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -46,18 +106,27 @@ import AppKit
             panel.setPhase(.recording)
             precondition(panel.frame.size == IndicatorPanel.speechBarSize,
                 "Speech bar geometry must use the declared compact native size")
-            precondition(panel.frame.width < 128 && panel.frame.height <= 44,
-                "Speech controls must fit a compact, roughly quarter-area bar")
+            precondition(panel.frame.width <= 128 && panel.frame.height <= 44,
+                "Speech controls must fit a compact bar")
+            precondition(panel.overlay.glass.frame.size == NSSize(width: 120, height: 32),
+                "The visible tile must match the approved slim 120 × 32 pt design")
             precondition(panel.overlay.statusLabel.isHidden,
                 "The compact speech bar must not show status text")
-            precondition(panel.overlay.cancelButton.frame.width >= 32 && panel.overlay.cancelButton.frame.height >= 32)
+            precondition(panel.overlay.cancelButton.frame.width >= 20 && panel.overlay.cancelButton.frame.height >= 20)
+            precondition(panel.overlay.bounds.contains(panel.overlay.cancelButton.frame),
+                "The secondary cancel control must remain inside the panel hit region")
             precondition(panel.isMovableByWindowBackground)
-            precondition(panel.overlay.hitTest(NSPoint(x:panel.overlay.bounds.width - 8,y:22))?.mouseDownCanMoveWindow == true)
-            precondition(panel.overlay.hitTest(NSPoint(x:20,y:22)) is OverlayButton)
+            precondition(panel.overlay.hitTest(NSPoint(x:40,y:22))?.mouseDownCanMoveWindow == true)
+            assertControlIsNotDragHandle(panel.overlay.cancelButton)
             precondition(panel.overlay.cancelButton.mouseDownCanMoveWindow == false)
             precondition(!panel.canBecomeKey && !panel.canBecomeMain)
             precondition(!panel.overlay.cancelButton.acceptsFirstResponder)
             precondition(panel.overlay.cancelButton.isEnabled)
+            var finishes = 0
+            panel.onStop = { finishes += 1 }
+            assertControlIsNotDragHandle(panel.overlay.stopButton)
+            panel.overlay.stopButton.performClick(nil)
+            precondition(finishes == 1)
             var cancellations = 0
             panel.onCancel = { cancellations += 1 }
             panel.overlay.cancelButton.performClick(nil)
@@ -68,6 +137,9 @@ import AppKit
             panel.setFrameOrigin(moved)
             let movedOrigin = panel.frame.origin
             panel.present(.processing)
+            precondition(panel.overlay.stopButton.isHidden && !panel.overlay.stopButton.isEnabled)
+            panel.overlay.stopButton.performClick(nil)
+            precondition(finishes == 1)
             precondition(panel.frame.origin == movedOrigin, "A new phase must retain the moved bar position")
             panel.overlay.cancelButton.performClick(nil)
             precondition(cancellations == 2)
@@ -123,7 +195,6 @@ import AppKit
             print("PASS: native glass, separate messages, light/dark controls and phase callbacks")
         }
         if CommandLine.arguments.contains("--render") { try renderComparison() }
-        if CommandLine.arguments.contains("--render-only") { try renderComparison(); return }
         focusCheck()
     }
     static func assertControlIsNotDragHandle(_ button: OverlayButton) {
@@ -206,7 +277,10 @@ import AppKit
         }
         image.unlockFocus()
         let representation = NSBitmapImageRep(data: image.tiffRepresentation!)!
-        let output = URL(fileURLWithPath: ".build/lemonvox-light-dark.png")
+        let prefix = "--render-output="
+        let path = CommandLine.arguments.first { $0.hasPrefix(prefix) }
+            .map { String($0.dropFirst(prefix.count)) } ?? ".build/lemonvox-light-dark.png"
+        let output = URL(fileURLWithPath: path)
         try representation.representation(using: .png, properties: [:])!.write(to: output)
         print("Rendered app-only appearance comparison: \(output.path)")
     }

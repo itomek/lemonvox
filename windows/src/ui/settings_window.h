@@ -2,6 +2,7 @@
 
 #include "common/trigger_binding.h"
 #include "prefs/preferences.h"
+#include "protocol.h"
 
 #include <windows.h>
 
@@ -19,6 +20,10 @@ struct SettingsModelOption {
     bool asr = false;
     bool cleanup = false;
     bool remote = false; // served by a remote provider routed through Lemonade
+    bool installed = true;
+    bool loaded = false;
+    bool loaded_known = false;
+    double size_gb = 0;
 };
 
 struct SettingsCatalogResult {
@@ -28,6 +33,8 @@ struct SettingsCatalogResult {
     // Optional, already display-safe detail (Lemonade's reason or an HTTP
     // summary). Never contains credentials or dictated text.
     std::wstring message;
+    bool installation_supported = false;
+    bool setup_active = false;
 };
 
 struct SettingsDevice {
@@ -44,18 +51,20 @@ struct SettingsServices {
     // ones: the window ignores stale completions, and the service may cancel them.
     std::function<void(const std::string &endpoint, std::function<void(SettingsCatalogResult)> done)>
         refresh_models;
+    // Explicit Settings action only. Progress/completion are delivered on the UI thread.
+    std::function<void(const std::string &, const std::string &, bool,
+        std::function<void(std::wstring, bool, bool)>)> install_model;
+    std::function<void()> cancel_install;
     // Capture devices, excluding the system default (the window adds it).
     std::function<std::vector<SettingsDevice>()> list_devices;
-    // Called on Save before `save` when either shortcut changes. Returning
-    // false keeps both previous live bindings active and aborts the save;
-    // `error` explains why.
+    // Apply the shortcut pair before persistence. Other valid settings still save on failure.
     std::function<bool(const TriggerBinding &, const std::optional<TriggerBinding> &, std::wstring *error)>
         apply_shortcuts;
     // true while the shortcut recorder has focus, so the global trigger does not
     // fire (and registered hotkeys do not swallow keys) during recording.
     std::function<void(bool suspended)> set_trigger_suspended;
     // Persists and applies the preferences for the next operation. Returning
-    // false keeps the window open; the window then restores the old shortcut.
+    // false retains the last saved snapshot; the window restores the old shortcut.
     std::function<bool(const WinPreferences &)> save;
     // Opens ms-settings:privacy-microphone.
     std::function<void()> open_microphone_privacy;
@@ -73,7 +82,12 @@ enum class SettingsControl : int {
     asr_combo,
     cleanup_label,
     cleanup_combo,
+    execution_label,
+    execution_combo,
     routing_note,
+    install_asr_button,
+    install_cleanup_button,
+    cancel_install_button,
     prompt_label,
     prompt_edit,
     reset_prompt_button,
@@ -84,17 +98,17 @@ enum class SettingsControl : int {
     cancellation_label,
     cancellation_recorder_edit,
     cancellation_clear_button,
-    insert_label,
-    insert_combo,
     microphone_label,
     microphone_combo,
     privacy_button,
-    save_button,
-    cancel_button,
+    advanced_button,
+    endpoint_error,
+    prompt_error,
+    shortcut_error,
     count,
 };
 
-// IDOK / IDCANCEL for Save / Cancel; 1000 + index for the rest.
+// Stable native child IDs, 1000 + index.
 int settings_control_id(SettingsControl control);
 
 // The native Settings window. Single instance per object; UI thread only.
@@ -109,19 +123,21 @@ public:
     // Opens Settings populated from `current` and starts an asynchronous model
     // refresh. If already open, brings the existing window forward unchanged.
     void show(const WinPreferences &current);
-    // Closes without saving (same as Cancel).
+    // Flushes pending valid edits and closes.
     void close();
     bool is_open() const;
     HWND hwnd() const;
     // Call from the app message loop before TranslateMessage/DispatchMessage;
     // returns true when the message was consumed (dialog keyboard navigation,
-    // Enter = Save, Esc = Cancel, mnemonics).
+    // Esc closes, mnemonics).
     bool pre_translate(MSG *message);
     // Enables shortcut editors only while no dictation session is active. If a
     // recorder was focused, it is ended before the cancellation binding arms.
     void set_shortcuts_editable(bool editable);
     // Whether the dark palette is in use (system dark mode, not high contrast).
     bool dark_mode_active() const;
+    // Snapshot supplied by the application-owned background monitor, even while closed.
+    void set_server_health(LVServerHealthStatus status);
 
     class Impl;
 

@@ -163,6 +163,12 @@ struct FakeInsertion final : InsertionAdapter {
 
 struct FakeDiagnostics final : DiagnosticsSink {
     void record(DiagnosticEntry entry) override { entries.push_back(entry); }
+    void record_cleanup(CleanupDiagnostic entry) override {
+        cleanup.push_back(entry);
+        if (on_cleanup) on_cleanup();
+    }
+    std::vector<CleanupDiagnostic> cleanup;
+    std::function<void()> on_cleanup;
     std::vector<DiagnosticEntry> entries;
 };
 
@@ -204,10 +210,9 @@ BytesResult wav_bytes() {
     return result;
 }
 
-OperationId start_recording(WorkflowCore &workflow, FakeCapture &capture, FakeTransport &transport,
+OperationId start_recording(WorkflowCore &workflow, FakeCapture &capture,
     WorkflowConfig config = valid_config()) {
     const auto operation = workflow.start(std::move(config));
-    transport.complete_next(successful_inventory());
     capture.complete_start(capture.pending_starts.size() - 1, {AdapterError::none});
     assert(workflow.phase() == WorkflowPhase::recording);
     return operation;
@@ -224,10 +229,10 @@ void finish_with_cleanup(WorkflowCore &workflow, FakeCapture &capture, FakeTrans
 
 enum class DelayedBoundary : std::size_t {
     original_target,
-    first_models,
     capture_start,
+    recording_models,
     capture_stop,
-    second_models,
+    models,
     transcription,
     cleanup,
     inspect_target,
@@ -239,19 +244,18 @@ OperationId reach_delayed_boundary(DelayedBoundary boundary, WorkflowCore &workf
     const auto operation = workflow.start(valid_config());
     if (boundary == DelayedBoundary::original_target) return operation;
     insertion.complete_original(0, insertion.original_result);
-    if (boundary == DelayedBoundary::first_models) return operation;
-    transport.complete(0, successful_inventory());
     if (boundary == DelayedBoundary::capture_start) return operation;
     capture.complete_start(0, {AdapterError::none});
+    if (boundary == DelayedBoundary::recording_models) return operation;
     assert(workflow.stop("LemonVox-fixture"));
     if (boundary == DelayedBoundary::capture_stop) return operation;
     capture.complete_stop(0, wav_bytes());
-    if (boundary == DelayedBoundary::second_models) return operation;
-    transport.complete(1, successful_inventory());
+    if (boundary == DelayedBoundary::models) return operation;
+    transport.complete(0, successful_inventory());
     if (boundary == DelayedBoundary::transcription) return operation;
-    transport.complete(2, successful_response(R"({"text":"Send Tomasz 14 invoices."})"));
+    transport.complete(1, successful_response(R"({"text":"Send Tomasz 14 invoices."})"));
     if (boundary == DelayedBoundary::cleanup) return operation;
-    transport.complete(3, successful_response(R"({"choices":[{"message":{"content":"Send Tomasz 14 invoices."},"finish_reason":"stop"}]})"));
+    transport.complete(2, successful_response(R"({"choices":[{"message":{"content":"Send Tomasz 14 invoices."},"finish_reason":"stop"}]})"));
     if (boundary == DelayedBoundary::inspect_target) return operation;
     insertion.complete_inspect(0, insertion.inspect_result);
     assert(boundary == DelayedBoundary::insert);
@@ -264,23 +268,21 @@ void deliver_old_completion(DelayedBoundary boundary, FakeCapture &capture, Fake
     case DelayedBoundary::original_target:
         insertion.complete_original(0, insertion.original_result);
         return;
-    case DelayedBoundary::first_models:
-        transport.complete(0, successful_inventory());
-        return;
     case DelayedBoundary::capture_start:
         capture.complete_start(0, {AdapterError::none});
         return;
     case DelayedBoundary::capture_stop:
         capture.complete_stop(0, wav_bytes());
         return;
-    case DelayedBoundary::second_models:
-        transport.complete(1, successful_inventory());
+    case DelayedBoundary::recording_models:
+    case DelayedBoundary::models:
+        transport.complete(0, successful_inventory());
         return;
     case DelayedBoundary::transcription:
-        transport.complete(2, successful_response(R"({"text":"old"})"));
+        transport.complete(1, successful_response(R"({"text":"old"})"));
         return;
     case DelayedBoundary::cleanup:
-        transport.complete(3, successful_response(R"({"choices":[{"message":{"content":"old"},"finish_reason":"stop"}]})"));
+        transport.complete(2, successful_response(R"({"choices":[{"message":{"content":"old"},"finish_reason":"stop"}]})"));
         return;
     case DelayedBoundary::inspect_target:
         insertion.complete_inspect(0, insertion.inspect_result);
@@ -297,29 +299,40 @@ std::size_t dispatched_effect_count(const FakeCapture &capture, const FakeTransp
         insertion.captured.size() + insertion.inspected.size() + insertion.inserted.size();
 }
 
-void start_validates_models_before_starting_capture() {
-    FakeCapture capture;
-    capture.auto_start = true;
-    FakeTransport transport;
-    FakeInsertion insertion;
-    FakeDiagnostics diagnostics;
-    WorkflowCore workflow(capture, transport, insertion, diagnostics, {});
+void start_opens_microphone_without_contacting_server() {
+    for (const bool paste_at_current_focus : {false, true}) {
+        FakeCapture capture;
+        FakeTransport transport;
+        FakeInsertion insertion;
+        FakeDiagnostics diagnostics;
+        bool announced_recording = false;
+        WorkflowCoreCallbacks callbacks;
+        callbacks.phase_changed = [&](OperationId, WorkflowPhase phase) {
+            if (phase != WorkflowPhase::recording) return;
+            assert(transport.pending.empty());
+            announced_recording = true;
+        };
+        WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
+        auto config = valid_config();
+        config.preferences.paste_at_current_focus = paste_at_current_focus;
 
-    const auto operation = workflow.start(valid_config());
+        const auto operation = workflow.start(std::move(config));
 
-    assert(operation != 0);
-    assert(workflow.phase() == WorkflowPhase::preparing);
-    assert(capture.starts.empty());
-    assert(transport.pending.size() == 1);
-    assert(transport.pending.front().request.method == HttpMethod::get);
-    assert(transport.pending.front().request.url == "http://127.0.0.1:13305/v1/models");
-
-    transport.complete_next(successful_inventory());
-
-    assert(capture.starts == std::vector<OperationId>({operation}));
-    assert(workflow.phase() == WorkflowPhase::recording);
-    assert(diagnostics.entries.size() == 1);
-    assert(diagnostics.entries.front().event == DiagnosticEvent::recording_started);
+        assert(operation != 0);
+        assert(transport.pending.empty());
+        assert(capture.starts == std::vector<OperationId>({operation}));
+        assert(workflow.phase() == WorkflowPhase::preparing);
+        capture.complete_start(0, {AdapterError::none});
+        assert(announced_recording);
+        assert(workflow.phase() == WorkflowPhase::recording);
+        assert(transport.pending.size() == 1);
+        assert(transport.pending.front().request.method == HttpMethod::get);
+        assert(transport.pending.front().request.url == "http://127.0.0.1:13305/v1/models");
+        assert(diagnostics.entries.front().event == DiagnosticEvent::recording_started);
+        workflow.cancel();
+        transport.complete_next(successful_inventory());
+        assert(transport.pending.size() == 1);
+    }
 }
 
 void invalid_configuration_completes_before_return_and_rejects_reentrant_restart() {
@@ -365,10 +378,10 @@ void invalid_configuration_completes_before_return_and_rejects_reentrant_restart
     const auto restarted_after_return = workflow.start(valid_config());
     assert(restarted_after_return > failed_operation);
     assert(workflow.phase() == WorkflowPhase::preparing);
-    assert(transport.pending.size() == 1);
+    assert(transport.pending.empty());
 }
 
-void stop_runs_second_model_gate_then_transcribes_cleans_and_inserts() {
+void stop_runs_model_gate_then_transcribes_cleans_and_inserts() {
     FakeCapture capture;
     FakeTransport transport;
     FakeInsertion insertion;
@@ -383,10 +396,10 @@ void stop_runs_second_model_gate_then_transcribes_cleans_and_inserts() {
     WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
 
     const auto operation = workflow.start(valid_config());
-    transport.complete_next(successful_inventory());
     capture.complete_start(0, {AdapterError::none});
 
     assert(workflow.phase() == WorkflowPhase::recording);
+    assert(transport.pending.size() == 1);
     assert(workflow.stop("LemonVox-fixture"));
     assert(workflow.phase() == WorkflowPhase::transcribing);
     assert(capture.stops == std::vector<OperationId>({operation}));
@@ -394,12 +407,13 @@ void stop_runs_second_model_gate_then_transcribes_cleans_and_inserts() {
     BytesResult wav;
     wav.bytes = {'R', 'I', 'F', 'F'};
     capture.complete_stop(0, std::move(wav));
-    assert(transport.pending.size() == 2);
-    assert(transport.pending[1].request.url == "http://127.0.0.1:13305/v1/models");
+    assert(transport.pending.size() == 1);
+    assert(transport.pending.front().request.method == HttpMethod::get);
+    assert(transport.pending.front().request.url == "http://127.0.0.1:13305/v1/models");
 
     transport.complete_next(successful_inventory());
-    assert(transport.pending.size() == 3);
-    const auto &transcription = transport.pending[2].request;
+    assert(transport.pending.size() == 2);
+    const auto &transcription = transport.pending[1].request;
     assert(transcription.method == HttpMethod::post);
     assert(transcription.url == "http://127.0.0.1:13305/v1/audio/transcriptions");
     const auto transcription_body = std::string(transcription.body.begin(), transcription.body.end());
@@ -407,8 +421,8 @@ void stop_runs_second_model_gate_then_transcribes_cleans_and_inserts() {
     assert(transcription_body.find("RIFF") != std::string::npos);
 
     transport.complete_next(successful_response(R"({"text":" Send Tomasz 14 invoices. "})"));
-    assert(transport.pending.size() == 4);
-    const auto &cleanup = transport.pending[3].request;
+    assert(transport.pending.size() == 3);
+    const auto &cleanup = transport.pending[2].request;
     assert(cleanup.method == HttpMethod::post);
     assert(cleanup.url == "http://127.0.0.1:13305/v1/chat/completions");
     const auto cleanup_body = std::string(cleanup.body.begin(), cleanup.body.end());
@@ -436,6 +450,82 @@ void stop_runs_second_model_gate_then_transcribes_cleans_and_inserts() {
     assert(diagnostics.entries[3].event == DiagnosticEvent::insertion_succeeded);
 }
 
+void ready_inventory_waits_for_capture_even_when_stop_is_reentrant() {
+    for (const bool stop_in_recording_callback : {false, true}) {
+        FakeCapture capture;
+        FakeTransport transport;
+        FakeInsertion insertion;
+        FakeDiagnostics diagnostics;
+        WorkflowCore *core = nullptr;
+        WorkflowCoreCallbacks callbacks;
+        callbacks.phase_changed = [&](OperationId, WorkflowPhase phase) {
+            if (phase == WorkflowPhase::recording && stop_in_recording_callback) {
+                assert(core->stop("fixture"));
+            }
+        };
+        WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
+        core = &workflow;
+        const auto operation = workflow.start(valid_config());
+        capture.complete_start(0, {AdapterError::none});
+
+        assert(transport.pending.size() == 1);
+        transport.complete(0, successful_inventory());
+        transport.complete(0, successful_response(R"({"data":[]})"));
+        assert(transport.pending.size() == 1);
+        if (!stop_in_recording_callback) {
+            assert(workflow.phase() == WorkflowPhase::recording);
+            assert(workflow.stop("fixture"));
+        }
+        assert(workflow.phase() == WorkflowPhase::transcribing);
+        assert(capture.stops == std::vector<OperationId>({operation}));
+        capture.complete_stop(0, wav_bytes());
+        assert(transport.pending.size() == 2);
+        assert(transport.pending[1].request.url == "http://127.0.0.1:13305/v1/audio/transcriptions");
+    }
+}
+
+void installed_lemonade_asr_loads_while_listening() {
+    for (const int load_status : {200, 404, 405, 503}) {
+        FakeCapture capture;
+        FakeTransport transport;
+        FakeInsertion insertion;
+        FakeDiagnostics diagnostics;
+        std::vector<WorkflowFailure> failures;
+        WorkflowCoreCallbacks callbacks;
+        callbacks.failed = [&failures](OperationId, WorkflowFailure failure) { failures.push_back(std::move(failure)); };
+        WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
+        start_recording(workflow, capture);
+        transport.complete(0, successful_response(R"({"data":[{"id":"asr","owned_by":"lemonade","downloaded":true,"recipe":"whispercpp","labels":["transcription"]},{"id":"cleanup","downloaded":true,"recipe":"llamacpp","labels":["chat"]}]})"));
+
+        assert(workflow.phase() == WorkflowPhase::recording);
+        assert(transport.pending.size() == 2);
+        const auto &load = transport.pending[1].request;
+        assert(load.method == HttpMethod::post);
+        assert(load.url == "http://127.0.0.1:13305/v1/load");
+        assert(std::string(load.body.begin(), load.body.end()) == R"({"model_name":"asr"})");
+        transport.complete(0, successful_response(R"({"data":[]})"));
+        assert(failures.empty());
+
+        assert(workflow.stop("fixture"));
+        capture.complete_stop(0, wav_bytes());
+        assert(transport.pending.size() == 2);
+
+        TransportResponse response;
+        response.status = load_status;
+        transport.complete(1, std::move(response));
+        transport.complete(1, successful_response("{}"));
+        if (load_status == 503) {
+            assert(failures.size() == 1 && failures.front().http_status == 503);
+            assert(workflow.phase() == WorkflowPhase::idle);
+            assert(transport.pending.size() == 2);
+        } else {
+            assert(failures.empty());
+            assert(transport.pending.size() == 3);
+            assert(transport.pending[2].request.url == "http://127.0.0.1:13305/v1/audio/transcriptions");
+        }
+    }
+}
+
 void upstream_failure_preserves_protocol_safe_utf8_detail() {
     FakeCapture capture;
     FakeTransport transport;
@@ -454,7 +544,9 @@ void upstream_failure_preserves_protocol_safe_utf8_detail() {
     for (int index = 0; index < 999; ++index) detail += "x ";
     detail += "x\xC3\xA9";
     const auto error = std::string("{\"error\":{\"message\":\"") + detail + "\"}}";
-    const auto operation = workflow.start(valid_config());
+    const auto operation = start_recording(workflow, capture);
+    assert(workflow.stop("fixture"));
+    capture.complete_stop(0, wav_bytes());
     auto upstream = successful_response(error.c_str());
     upstream.status = 500;
     transport.complete_next(std::move(upstream));
@@ -465,9 +557,9 @@ void upstream_failure_preserves_protocol_safe_utf8_detail() {
     assert(failure.protocol_status == LV_PROTOCOL_UPSTREAM);
     assert(failure.http_status == 500);
     assert(failure.safe_detail == detail);
-    assert(diagnostics.entries.size() == 1);
-    assert(diagnostics.entries.front().event == DiagnosticEvent::dictation_failed);
-    assert(diagnostics.entries.front().http_status == 500);
+    assert(diagnostics.entries.size() == 3);
+    assert(diagnostics.entries.back().event == DiagnosticEvent::dictation_failed);
+    assert(diagnostics.entries.back().http_status == 500);
     assert(workflow.phase() == WorkflowPhase::idle);
 }
 
@@ -489,7 +581,9 @@ void terminal_failure_rejects_restart_until_its_callbacks_finish() {
     WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
     core = &workflow;
 
-    const auto operation = workflow.start(valid_config());
+    const auto operation = start_recording(workflow, capture);
+    assert(workflow.stop("fixture"));
+    capture.complete_stop(0, wav_bytes());
     transport.complete_next(successful_response(R"({"data":[]})"));
 
     assert(operation != 0);
@@ -520,7 +614,7 @@ void terminal_success_rejects_restart_until_its_callbacks_finish() {
     WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
     core = &workflow;
 
-    const auto operation = start_recording(workflow, capture, transport);
+    const auto operation = start_recording(workflow, capture);
     finish_with_cleanup(workflow, capture, transport);
 
     assert(restart == 0);
@@ -560,7 +654,7 @@ void terminal_fallback_delivers_text_and_reason_before_restart_is_allowed() {
     WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
     core = &workflow;
 
-    const auto operation = start_recording(workflow, capture, transport);
+    const auto operation = start_recording(workflow, capture);
     finish_with_cleanup(workflow, capture, transport);
 
     assert(restart == 0);
@@ -569,7 +663,7 @@ void terminal_fallback_delivers_text_and_reason_before_restart_is_allowed() {
     const auto next = workflow.start(valid_config());
     assert(next > operation);
     const auto requests_before_old_completion = transport.pending.size();
-    transport.complete(3, successful_response(R"({"choices":[{"message":{"content":"old"},"finish_reason":"stop"}]})"));
+    transport.complete(2, successful_response(R"({"choices":[{"message":{"content":"old"},"finish_reason":"stop"}]})"));
     assert(transport.pending.size() == requests_before_old_completion);
 }
 
@@ -611,13 +705,13 @@ void phase_callbacks_can_cancel_or_shutdown_before_following_native_work() {
         core = &workflow;
 
         const auto operation = workflow.start(valid_config());
-        transport.complete_next(successful_inventory());
         capture.complete_start(0, {AdapterError::none});
 
         assert(operation != 0);
         assert(workflow.is_shutdown());
         assert(workflow.phase() == WorkflowPhase::idle);
         assert(capture.stops.empty());
+        assert(transport.pending.empty());
         assert(capture.shut_down && transport.shut_down && insertion.shut_down);
         assert(terminal_event_count(diagnostics.entries) == 1);
         assert(diagnostics.entries.back().event == DiagnosticEvent::canceled);
@@ -635,13 +729,15 @@ void empty_audio_and_model_failures_stop_before_the_next_effect() {
         callbacks.failed = [&failures](OperationId, WorkflowFailure failure) { failures.push_back(std::move(failure)); };
         WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
 
-        start_recording(workflow, capture, transport);
+        start_recording(workflow, capture);
         assert(workflow.stop("LemonVox-fixture"));
         capture.complete_stop(0, {AdapterError::none, {}});
 
         assert(failures.size() == 1);
         assert(failures.front().protocol_status == LV_PROTOCOL_RECORDING);
+        transport.complete_next(successful_inventory());
         assert(transport.pending.size() == 1);
+        assert(failures.size() == 1);
     }
 
     {
@@ -654,36 +750,16 @@ void empty_audio_and_model_failures_stop_before_the_next_effect() {
         callbacks.failed = [&failures](OperationId, WorkflowFailure failure) { failures.push_back(std::move(failure)); };
         WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
 
-        workflow.start(valid_config());
+        const auto operation = start_recording(workflow, capture);
         transport.complete_next(successful_response(R"({"data":[]})"));
 
         assert(failures.size() == 1);
+        assert(workflow.phase() == WorkflowPhase::idle);
+        assert(capture.canceled == std::vector<OperationId>({operation}));
+        assert(!workflow.stop("LemonVox-fixture"));
         assert(failures.front().protocol_status == LV_PROTOCOL_MODEL_UNAVAILABLE);
         assert(failures.front().http_status == 0);
-        assert(capture.starts.empty());
-        assert(diagnostics.entries.size() == 1);
-        assert(diagnostics.entries.front().http_status == 0);
-    }
-
-    {
-        FakeCapture capture;
-        FakeTransport transport;
-        FakeInsertion insertion;
-        FakeDiagnostics diagnostics;
-        std::vector<WorkflowFailure> failures;
-        WorkflowCoreCallbacks callbacks;
-        callbacks.failed = [&failures](OperationId, WorkflowFailure failure) { failures.push_back(std::move(failure)); };
-        WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
-
-        start_recording(workflow, capture, transport);
-        assert(workflow.stop("LemonVox-fixture"));
-        capture.complete_stop(0, wav_bytes());
-        transport.complete_next(successful_response(R"({"data":[]})"));
-
-        assert(failures.size() == 1);
-        assert(failures.front().protocol_status == LV_PROTOCOL_MODEL_UNAVAILABLE);
-        assert(failures.front().http_status == 0);
-        assert(transport.pending.size() == 2);
+        assert(transport.pending.size() == 1);
         assert(diagnostics.entries.back().http_status == 0);
     }
 }
@@ -699,7 +775,9 @@ void transport_and_malformed_responses_are_terminal_content_free_failures() {
         callbacks.failed = [&failures](OperationId, WorkflowFailure failure) { failures.push_back(std::move(failure)); };
         WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
 
-        workflow.start(valid_config());
+        start_recording(workflow, capture);
+        assert(workflow.stop("fixture"));
+        capture.complete_stop(0, wav_bytes());
         TransportResponse network;
         network.error = AdapterError::network;
         transport.complete_next(std::move(network));
@@ -708,9 +786,9 @@ void transport_and_malformed_responses_are_terminal_content_free_failures() {
         assert(failures.front().source == WorkflowFailureSource::adapter);
         assert(failures.front().adapter_error == AdapterError::network);
         assert(failures.front().safe_detail.empty());
-        assert(diagnostics.entries.size() == 1);
-        assert(diagnostics.entries.front().event == DiagnosticEvent::dictation_failed);
-        assert(diagnostics.entries.front().error == AdapterError::network);
+        assert(diagnostics.entries.size() == 3);
+        assert(diagnostics.entries.back().event == DiagnosticEvent::dictation_failed);
+        assert(diagnostics.entries.back().error == AdapterError::network);
     }
 
     {
@@ -723,7 +801,9 @@ void transport_and_malformed_responses_are_terminal_content_free_failures() {
         callbacks.failed = [&failures](OperationId, WorkflowFailure failure) { failures.push_back(std::move(failure)); };
         WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
 
-        workflow.start(valid_config());
+        start_recording(workflow, capture);
+        assert(workflow.stop("fixture"));
+        capture.complete_stop(0, wav_bytes());
         transport.complete_next(successful_response("{"));
 
         assert(failures.size() == 1);
@@ -731,9 +811,9 @@ void transport_and_malformed_responses_are_terminal_content_free_failures() {
         assert(failures.front().protocol_status == LV_PROTOCOL_RESPONSE);
         assert(failures.front().http_status == 0);
         assert(failures.front().safe_detail.empty());
-        assert(capture.starts.empty());
-        assert(diagnostics.entries.size() == 1);
-        assert(diagnostics.entries.front().event == DiagnosticEvent::dictation_failed);
+        assert(transport.pending.size() == 1);
+        assert(diagnostics.entries.size() == 3);
+        assert(diagnostics.entries.back().event == DiagnosticEvent::dictation_failed);
         assert(diagnostics.entries.front().http_status == 0);
     }
 }
@@ -746,7 +826,7 @@ void terminal_diagnostics_have_one_content_free_event_per_outcome() {
         FakeDiagnostics diagnostics;
         WorkflowCore workflow(capture, transport, insertion, diagnostics, {});
 
-        start_recording(workflow, capture, transport);
+        start_recording(workflow, capture);
         finish_with_cleanup(workflow, capture, transport);
 
         assert(terminal_event_count(diagnostics.entries) == 1);
@@ -761,7 +841,7 @@ void terminal_diagnostics_have_one_content_free_event_per_outcome() {
         FakeDiagnostics diagnostics;
         WorkflowCore workflow(capture, transport, insertion, diagnostics, {});
 
-        start_recording(workflow, capture, transport);
+        start_recording(workflow, capture);
         finish_with_cleanup(workflow, capture, transport);
 
         assert(terminal_event_count(diagnostics.entries) == 1);
@@ -789,7 +869,9 @@ void terminal_diagnostics_have_one_content_free_event_per_outcome() {
         FakeDiagnostics diagnostics;
         WorkflowCore workflow(capture, transport, insertion, diagnostics, {});
 
-        workflow.start(valid_config());
+        start_recording(workflow, capture);
+        assert(workflow.stop("fixture"));
+        capture.complete_stop(0, wav_bytes());
         TransportResponse network;
         network.error = AdapterError::network;
         transport.complete_next(std::move(network));
@@ -816,7 +898,9 @@ void terminal_payload_callbacks_cannot_revive_or_corrupt_an_operation() {
         WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
         core = &workflow;
 
-        workflow.start(valid_config());
+        start_recording(workflow, capture);
+        assert(workflow.stop("fixture"));
+        capture.complete_stop(0, wav_bytes());
         transport.complete_next(successful_response(R"({"data":[]})"));
 
         assert(restart == 0);
@@ -843,7 +927,7 @@ void terminal_payload_callbacks_cannot_revive_or_corrupt_an_operation() {
         WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
         core = &workflow;
 
-        start_recording(workflow, capture, transport);
+        start_recording(workflow, capture);
         finish_with_cleanup(workflow, capture, transport);
 
         assert(workflow.is_shutdown());
@@ -867,7 +951,7 @@ void terminal_payload_callbacks_cannot_revive_or_corrupt_an_operation() {
         WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
         core = &workflow;
 
-        start_recording(workflow, capture, transport);
+        start_recording(workflow, capture);
         finish_with_cleanup(workflow, capture, transport);
 
         assert(restart == 0);
@@ -882,7 +966,6 @@ void synchronous_adapters_complete_without_reentrant_state_loss() {
     FakeTransport transport;
     transport.auto_complete = true;
     transport.automatic_responses = {
-        successful_inventory(),
         successful_inventory(),
         successful_response(R"({"text":"Send Tomasz 14 invoices."})"),
         successful_response(R"({"choices":[{"message":{"content":"Send Tomasz 14 invoices."},"finish_reason":"stop"}]})"),
@@ -900,8 +983,8 @@ void synchronous_adapters_complete_without_reentrant_state_loss() {
     assert(workflow.stop("LemonVox-fixture"));
 
     assert(workflow.phase() == WorkflowPhase::idle);
-    assert(transport.automatic_index == 4);
-    assert(transport.pending.size() == 4);
+    assert(transport.automatic_index == 3);
+    assert(transport.pending.size() == 3);
     assert(insertion.inserted.size() == 1);
     assert(outcomes.size() == 1);
     assert(outcomes.front().kind == WorkflowOutcomeKind::inserted);
@@ -923,10 +1006,7 @@ void duplicate_and_out_of_order_same_operation_completions_are_ignored() {
     const auto operation = workflow.start(valid_config());
     insertion.complete_original(0, insertion.original_result);
     insertion.complete_original(0, insertion.original_result);
-    assert(transport.pending.size() == 1);
-
-    transport.complete(0, successful_inventory());
-    transport.complete(0, successful_inventory());
+    assert(transport.pending.empty());
     assert(capture.starts == std::vector<OperationId>({operation}));
 
     capture.complete_start(0, {AdapterError::none});
@@ -937,18 +1017,18 @@ void duplicate_and_out_of_order_same_operation_completions_are_ignored() {
     assert(workflow.stop("LemonVox-fixture"));
     capture.complete_stop(0, wav_bytes());
     capture.complete_stop(0, wav_bytes());
+    assert(transport.pending.size() == 1);
+
+    transport.complete(0, successful_inventory());
+    transport.complete(0, successful_inventory());
     assert(transport.pending.size() == 2);
 
-    transport.complete(1, successful_inventory());
-    transport.complete(1, successful_inventory());
+    transport.complete(1, successful_response(R"({"text":"Send Tomasz 14 invoices."})"));
+    transport.complete(1, successful_response(R"({"text":"old transcript"})"));
     assert(transport.pending.size() == 3);
 
-    transport.complete(2, successful_response(R"({"text":"Send Tomasz 14 invoices."})"));
-    transport.complete(2, successful_response(R"({"text":"old transcript"})"));
-    assert(transport.pending.size() == 4);
-
-    transport.complete(3, successful_response(R"({"choices":[{"message":{"content":"Send Tomasz 14 invoices."},"finish_reason":"stop"}]})"));
-    transport.complete(3, successful_response(R"({"choices":[{"message":{"content":"old cleanup"},"finish_reason":"stop"}]})"));
+    transport.complete(2, successful_response(R"({"choices":[{"message":{"content":"Send Tomasz 14 invoices."},"finish_reason":"stop"}]})"));
+    transport.complete(2, successful_response(R"({"choices":[{"message":{"content":"old cleanup"},"finish_reason":"stop"}]})"));
     assert(insertion.inspected.size() == 1);
 
     insertion.complete_inspect(0, insertion.inspect_result);
@@ -965,10 +1045,10 @@ void duplicate_and_out_of_order_same_operation_completions_are_ignored() {
 void cancel_rejects_late_results_at_every_delayed_boundary() {
     const DelayedBoundary boundaries[] = {
         DelayedBoundary::original_target,
-        DelayedBoundary::first_models,
         DelayedBoundary::capture_start,
+        DelayedBoundary::recording_models,
         DelayedBoundary::capture_stop,
-        DelayedBoundary::second_models,
+        DelayedBoundary::models,
         DelayedBoundary::transcription,
         DelayedBoundary::cleanup,
         DelayedBoundary::inspect_target,
@@ -1000,9 +1080,20 @@ void cancel_rejects_late_results_at_every_delayed_boundary() {
 
         const auto operation_b = workflow.start(valid_config());
         assert(operation_b > operation);
+        if (boundary == DelayedBoundary::recording_models) {
+            insertion.complete_original(1, insertion.original_result);
+            capture.complete_start(1, {AdapterError::none});
+        }
         const auto after_b = dispatched_effect_count(capture, transport, insertion);
         deliver_old_completion(boundary, capture, transport, insertion);
         assert(dispatched_effect_count(capture, transport, insertion) == after_b);
+        if (boundary == DelayedBoundary::recording_models) {
+            assert(workflow.stop("fixture"));
+            capture.complete_stop(0, wav_bytes());
+            assert(transport.pending.size() == 2);
+            transport.complete(1, successful_inventory());
+            assert(transport.pending.size() == 3);
+        }
     }
 }
 
@@ -1084,7 +1175,7 @@ void target_tokens_and_facts_choose_insert_or_a_copy_fallback_reason() {
         callbacks.completed = [&outcomes](OperationId, WorkflowOutcome outcome) { outcomes.push_back(outcome); };
         WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
 
-        start_recording(workflow, capture, transport);
+        start_recording(workflow, capture);
         finish_with_cleanup(workflow, capture, transport);
 
         assert(insertion.inspected.empty());
@@ -1107,7 +1198,7 @@ void target_tokens_and_facts_choose_insert_or_a_copy_fallback_reason() {
 
         auto current = valid_config();
         current.preferences.insert_current_target = true;
-        start_recording(workflow, capture, transport, std::move(current));
+        start_recording(workflow, capture, std::move(current));
         finish_with_cleanup(workflow, capture, transport);
 
         assert(insertion.inspected.size() == 1);
@@ -1143,7 +1234,7 @@ void target_tokens_and_facts_choose_insert_or_a_copy_fallback_reason() {
         callbacks.failed = [&failures](OperationId, WorkflowFailure failure) { failures.push_back(std::move(failure)); };
         WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
 
-        start_recording(workflow, capture, transport);
+        start_recording(workflow, capture);
         finish_with_cleanup(workflow, capture, transport);
 
         assert(failures.empty());
@@ -1164,7 +1255,7 @@ void target_tokens_and_facts_choose_insert_or_a_copy_fallback_reason() {
         callbacks.completed = [&outcomes](OperationId, WorkflowOutcome outcome) { outcomes.push_back(outcome); };
         WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
 
-        start_recording(workflow, capture, transport);
+        start_recording(workflow, capture);
         finish_with_cleanup(workflow, capture, transport);
         insertion.complete_insert(0, {AdapterError::insertion_unavailable});
 
@@ -1184,7 +1275,7 @@ void target_tokens_and_facts_choose_insert_or_a_copy_fallback_reason() {
         callbacks.completed = [&outcomes](OperationId, WorkflowOutcome outcome) { outcomes.push_back(outcome); };
         WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
 
-        start_recording(workflow, capture, transport);
+        start_recording(workflow, capture);
         finish_with_cleanup(workflow, capture, transport);
 
         assert(outcomes.size() == 1);
@@ -1208,21 +1299,20 @@ void operation_uses_a_copied_configuration_snapshot_after_settings_mutate() {
     config.preferences.cleanup_prompt = "other prompt";
     config.endpoint.canonical_base_url = "http://127.0.0.1:9999/v1";
 
-    transport.complete_next(successful_inventory());
     capture.complete_start(0, {AdapterError::none});
     assert(workflow.stop("LemonVox-fixture"));
     capture.complete_stop(0, wav_bytes());
     transport.complete_next(successful_inventory());
 
     assert(operation != 0);
-    assert(transport.pending[2].request.url == "http://127.0.0.1:13305/v1/audio/transcriptions");
-    const auto transcription = std::string(transport.pending[2].request.body.begin(), transport.pending[2].request.body.end());
+    assert(transport.pending[1].request.url == "http://127.0.0.1:13305/v1/audio/transcriptions");
+    const auto transcription = std::string(transport.pending[1].request.body.begin(), transport.pending[1].request.body.end());
     assert(transcription.find("\r\n\r\nasr\r\n") != std::string::npos);
     assert(transcription.find("other-asr") == std::string::npos);
 
     transport.complete_next(successful_response(R"({"text":"Send Tomasz 14 invoices."})"));
-    assert(transport.pending[3].request.url == "http://127.0.0.1:13305/v1/chat/completions");
-    const auto cleanup = std::string(transport.pending[3].request.body.begin(), transport.pending[3].request.body.end());
+    assert(transport.pending[2].request.url == "http://127.0.0.1:13305/v1/chat/completions");
+    const auto cleanup = std::string(transport.pending[2].request.body.begin(), transport.pending[2].request.body.end());
     assert(cleanup.find("cleanup") != std::string::npos);
     assert(cleanup.find("prompt") != std::string::npos);
     assert(cleanup.find("other-cleanup") == std::string::npos);
@@ -1231,10 +1321,157 @@ void operation_uses_a_copied_configuration_snapshot_after_settings_mutate() {
 
 } // namespace
 
+void test_paste_at_current_focus() {
+    for (const auto error : {AdapterError::none, AdapterError::unavailable}) {
+        FakeCapture capture;
+        FakeTransport transport;
+        FakeInsertion insertion;
+        FakeDiagnostics diagnostics;
+        insertion.auto_original = false;
+        insertion.auto_inspect = false;
+        insertion.auto_insert = false;
+        std::vector<WorkflowOutcome> outcomes;
+        std::vector<std::string> copied;
+        WorkflowCoreCallbacks callbacks;
+        callbacks.completed = [&](OperationId, WorkflowOutcome result) { outcomes.push_back(result); };
+        callbacks.text_ready = [&](OperationId, std::string text) { copied.push_back(std::move(text)); };
+        WorkflowCore workflow(capture, transport, insertion, diagnostics, callbacks);
+        auto config = valid_config();
+        config.preferences.paste_at_current_focus = true;
+        start_recording(workflow, capture, config);
+        assert(insertion.captured.empty());
+        finish_with_cleanup(workflow, capture, transport);
+        assert(insertion.inspected.empty());
+        assert(insertion.inserted.size() == 1 && insertion.inserted[0].target.value == 0);
+        insertion.complete_insert(0, {error});
+        insertion.complete_insert(0, {error}); // Duplicate native completion is ignored.
+        assert(outcomes.size() == 1);
+        assert(outcomes[0].kind == (error == AdapterError::none ? WorkflowOutcomeKind::inserted : WorkflowOutcomeKind::copy_fallback));
+        assert(error == AdapterError::none ? copied.empty() : copied.size() == 1);
+        if (error != AdapterError::none) assert(outcomes[0].fallback_reason == WorkflowFallbackReason::paste_unavailable);
+    }
+    FakeCapture capture;
+    FakeTransport transport;
+    FakeInsertion insertion;
+    FakeDiagnostics diagnostics;
+    WorkflowCore workflow(capture, transport, insertion, diagnostics);
+    auto config = valid_config();
+    config.preferences.paste_at_current_focus = true;
+    start_recording(workflow, capture, config);
+    assert(workflow.stop("LemonVox-fixture"));
+    capture.complete_stop(0, wav_bytes());
+    transport.complete_next(successful_inventory());
+    transport.complete_next(successful_response(R"({"text":"synthetic"})"));
+    workflow.cancel();
+    transport.complete_next(successful_response(R"({"choices":[{"message":{"content":"synthetic"},"finish_reason":"stop"}]})"));
+    assert(insertion.inserted.empty());
+}
+
+void cleanup_telemetry_is_numeric_once_and_ignores_stale_results() {
+    for (const bool cancel_before_completion : {false, true}) {
+        FakeCapture capture;
+        FakeTransport transport;
+        FakeInsertion insertion;
+        FakeDiagnostics diagnostics;
+        WorkflowCore workflow(capture, transport, insertion, diagnostics);
+        start_recording(workflow, capture);
+        assert(workflow.stop("fixture"));
+        capture.complete_stop(0, wav_bytes());
+        transport.complete_next(successful_inventory());
+        transport.complete_next(successful_response(R"({"text":"private transcript"})"));
+        if (cancel_before_completion) workflow.cancel();
+        const auto response = successful_response(R"({"choices":[{"message":{"content":"private cleaned text","reasoning_content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":15,"completion_tokens":12,"completion_tokens_details":{"reasoning_tokens":0}}})");
+        transport.complete(2, response);
+        transport.complete(2, response);
+        assert(diagnostics.cleanup.size() == (cancel_before_completion ? 0 : 1));
+        if (!cancel_before_completion) {
+            const auto &metric = diagnostics.cleanup[0];
+            assert(metric.elapsed_ms >= 0 && metric.response_valid && metric.http_status == 200);
+            assert(metric.finish_reason == LV_CLEANUP_FINISH_STOP);
+            assert(metric.has_prompt_tokens && metric.prompt_tokens == 15);
+            assert(metric.has_completion_tokens && metric.completion_tokens == 12);
+            assert(metric.has_reasoning_tokens && metric.reasoning_tokens == 0);
+            assert(metric.has_reasoning_characters && metric.reasoning_characters == 0);
+        }
+    }
+    FakeCapture capture;
+    FakeTransport transport;
+    FakeInsertion insertion;
+    FakeDiagnostics diagnostics;
+    WorkflowCore workflow(capture, transport, insertion, diagnostics);
+    start_recording(workflow, capture);
+    diagnostics.on_cleanup = [&workflow] { workflow.cancel(); };
+    finish_with_cleanup(workflow, capture, transport);
+    assert(diagnostics.cleanup.size() == 1 && insertion.inserted.empty());
+}
+
+void last_transcription_survives_failures_and_is_replaced_without_being_consumed() {
+    FakeCapture capture;
+    FakeTransport transport;
+    FakeInsertion insertion;
+    FakeDiagnostics diagnostics;
+    WorkflowCore workflow(capture, transport, insertion, diagnostics);
+    assert(workflow.last_transcription().empty());
+    auto transcribe = [&](const char *json) {
+        start_recording(workflow, capture);
+        assert(workflow.stop("LemonVox-retention"));
+        capture.complete_stop(capture.pending_stops.size() - 1, wav_bytes());
+        transport.complete_next(successful_inventory());
+        transport.complete_next(successful_response(json));
+    };
+    transcribe(R"({"text":"first raw"})");
+    assert(workflow.last_transcription() == "first raw");
+    transport.complete_next({AdapterError::network, 0, {}});
+    assert(workflow.last_transcription() == "first raw");
+    start_recording(workflow, capture);
+    workflow.cancel();
+    assert(workflow.last_transcription() == "first raw");
+    transcribe(R"({"text":"   "})");
+    assert(workflow.phase() == WorkflowPhase::idle);
+    assert(workflow.last_transcription() == "first raw");
+    // A malformed cleanup retains the new raw transcription.
+    transcribe(R"({"text":"raw after empty cleanup"})");
+    transport.complete_next(successful_response(R"({"choices":[{"message":{"content":" "},"finish_reason":"stop"}]})"));
+    assert(workflow.last_transcription() == "raw after empty cleanup");
+    // A later ASR transport error preserves the previous usable result.
+    start_recording(workflow, capture);
+    assert(workflow.stop("LemonVox-failed-asr"));
+    capture.complete_stop(capture.pending_stops.size() - 1, wav_bytes());
+    transport.complete_next(successful_inventory());
+    transport.complete_next({AdapterError::network, 0, {}});
+    assert(workflow.last_transcription() == "raw after empty cleanup");
+    // Successful insertion does not consume the cleaned recovery text.
+    start_recording(workflow, capture);
+    finish_with_cleanup(workflow, capture, transport);
+    assert(workflow.last_transcription() == "Send Tomasz 14 invoices.");
+    insertion.auto_insert = false;
+    transcribe(R"({"text":"second raw"})");
+    assert(workflow.last_transcription() == "second raw");
+    transport.complete_next(successful_response(R"({"choices":[{"message":{"content":"Second cleaned."},"finish_reason":"stop"}]})"));
+    assert(workflow.last_transcription() == "Second cleaned.");
+    insertion.complete_insert(insertion.pending_insert.size() - 1, {AdapterError::insertion_unavailable});
+    const auto first_copy = workflow.last_transcription();
+    const auto second_copy = workflow.last_transcription();
+    assert(first_copy == "Second cleaned." && first_copy == second_copy);
+    transcribe(R"({"text":"third raw"})");
+    workflow.cancel();
+    assert(workflow.last_transcription() == "third raw");
+    // A late cleanup completion must not replace the retained ASR text.
+    transport.complete_next(successful_response(R"({"choices":[{"message":{"content":"stale cleaned"},"finish_reason":"stop"}]})"));
+    assert(workflow.last_transcription() == "third raw");
+    workflow.shutdown();
+    assert(workflow.last_transcription().empty());
+}
+
 int main() {
-    start_validates_models_before_starting_capture();
+    start_opens_microphone_without_contacting_server();
+    last_transcription_survives_failures_and_is_replaced_without_being_consumed();
+    cleanup_telemetry_is_numeric_once_and_ignores_stale_results();
+    test_paste_at_current_focus();
     invalid_configuration_completes_before_return_and_rejects_reentrant_restart();
-    stop_runs_second_model_gate_then_transcribes_cleans_and_inserts();
+    stop_runs_model_gate_then_transcribes_cleans_and_inserts();
+    ready_inventory_waits_for_capture_even_when_stop_is_reentrant();
+    installed_lemonade_asr_loads_while_listening();
     upstream_failure_preserves_protocol_safe_utf8_detail();
     terminal_failure_rejects_restart_until_its_callbacks_finish();
     terminal_success_rejects_restart_until_its_callbacks_finish();
@@ -1250,5 +1487,5 @@ int main() {
     shutdown_is_a_no_callback_barrier_and_destructor_shuts_adapters();
     target_tokens_and_facts_choose_insert_or_a_copy_fallback_reason();
     operation_uses_a_copied_configuration_snapshot_after_settings_mutate();
-    std::puts("PASS: workflow validates models before recording");
+    std::puts("PASS: workflow opens capture before validating server models");
 }

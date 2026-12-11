@@ -9,7 +9,10 @@
 #include "insertion/clipboard.h"
 #include "insertion/integrity.h"
 #include "insertion/win_insertion.h"
-#include "net/model_catalog.h"
+#include "net/endpoint_facts.h"
+#include "model_setup_client.h"
+#include <map>
+#include "net/server_health.h"
 #include "net/winhttp_transport.h"
 #include "prefs/preferences.h"
 #include "trigger/global_trigger.h"
@@ -51,17 +54,6 @@ CaptureProblem capture_problem(CaptureFailureReason reason) {
     return CaptureProblem::other;
 }
 
-SettingsCatalogResult::Status catalog_status(CatalogStatus status) {
-    switch (status) {
-    case CatalogStatus::ok: return SettingsCatalogResult::Status::ok;
-    case CatalogStatus::configuration: return SettingsCatalogResult::Status::configuration;
-    case CatalogStatus::network: return SettingsCatalogResult::Status::network;
-    case CatalogStatus::http: return SettingsCatalogResult::Status::http;
-    case CatalogStatus::response: return SettingsCatalogResult::Status::response;
-    }
-    return SettingsCatalogResult::Status::response;
-}
-
 std::wstring g_registry_key = L"Software\\LemonVox";
 
 std::optional<POINT> load_anchor() {
@@ -96,6 +88,28 @@ LRESULT CALLBACK signal_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     return DefWindowProcW(window, message, wparam, lparam);
 }
 
+// UI-thread timers adapt the shared setup controller to the Win32 run loop.
+class SetupTimers {
+public:
+    static void schedule(unsigned delay, std::function<void()> callback) {
+        const auto id = SetTimer(nullptr, 0, delay, +[](HWND, UINT, UINT_PTR token, DWORD) {
+            KillTimer(nullptr, token);
+            auto found = callbacks().find(token);
+            if (found == callbacks().end()) return;
+            auto done = std::move(found->second); callbacks().erase(found); done();
+        });
+        if (id) callbacks().emplace(id, std::move(callback));
+    }
+    static void shutdown() {
+        for (const auto &entry : callbacks()) KillTimer(nullptr, entry.first);
+        callbacks().clear();
+    }
+private:
+    static std::map<UINT_PTR, std::function<void()>> &callbacks() {
+        static std::map<UINT_PTR, std::function<void()>> value; return value;
+    }
+};
+
 class App {
 public:
     App(HINSTANCE instance, std::wstring registry_key, std::vector<std::uint8_t> sample_wav)
@@ -117,6 +131,7 @@ private:
     void cancel_dictation();
     void refresh_tray();
     void copy_pending();
+    void copy_last_transcription();
     void quit();
 
     HINSTANCE instance_;
@@ -129,7 +144,12 @@ private:
     std::unique_ptr<FileCapture> sample_capture_;
     std::unique_ptr<WinHttpTransport> transport_;
     std::unique_ptr<WinHttpTransport> catalog_transport_;
-    std::unique_ptr<ModelCatalog> catalog_;
+    std::unique_ptr<lemonvox::ModelSetupClient> setup_;
+    std::function<void(SettingsCatalogResult)> setup_catalog_done_;
+    std::function<void(std::wstring, bool, bool)> setup_install_done_;
+    std::unique_ptr<WinHttpTransport> health_transport_;
+    std::unique_ptr<ServerHealthMonitor> health_;
+    UINT_PTR health_timer_ = 0;
     std::unique_ptr<WinInsertion> insertion_;
     std::unique_ptr<DictationController> controller_;
     std::unique_ptr<GlobalTrigger> trigger_;
@@ -162,7 +182,7 @@ void CALLBACK App::foreground_changed(HWINEVENTHOOK, DWORD, HWND window, LONG ob
 void App::on_foreground(HWND window) {
     if (!window || window == elevated_noticed_ || controller_->busy()) return;
     const auto binding = trigger_->active();
-    if (!binding || binding->kind != TriggerKind::double_tap) return;
+    if (!binding || binding->kind == TriggerKind::combination) return;
     if (indicator_->visible() && indicator_->state().mode != ui::IndicatorMode::notice) return;
     DWORD process = 0;
     GetWindowThreadProcessId(window, &process);
@@ -183,10 +203,11 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
     const WinPreferences &current = preferences_->current();
 
     capture_ = std::make_unique<WasapiCapture>(executor_, current.capture_device_id);
+    if (sample_wav_.empty()) capture_->prepare();
     transport_ = std::make_unique<WinHttpTransport>(executor_);
     catalog_transport_ = std::make_unique<WinHttpTransport>(executor_);
-    catalog_ = std::make_unique<ModelCatalog>(*catalog_transport_, executor_);
-    insertion_ = std::make_unique<WinInsertion>(executor_);
+    InsertionOptions insertion_options;
+    insertion_ = std::make_unique<WinInsertion>(executor_, std::move(insertion_options));
 
     ui::IndicatorCallbacks indicator_callbacks;
     indicator_callbacks.cancel = [this] { cancel_dictation(); };
@@ -207,7 +228,8 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
     ui::TrayCallbacks tray_callbacks;
     tray_callbacks.toggle_dictation = [this] { toggle_dictation(); };
     tray_callbacks.cancel = [this] { cancel_dictation(); };
-    tray_callbacks.copy_last = [this] { copy_pending(); };
+    tray_callbacks.menu_will_open = [this] { refresh_tray(); };
+    tray_callbacks.copy_last = [this] { copy_last_transcription(); };
     tray_callbacks.open_settings = [this] { open_settings(); };
     tray_callbacks.open_diagnostics = [this] {
         const std::wstring log = controller_->diagnostics().format();
@@ -251,20 +273,38 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
     apply_trigger_at_launch();
 
     SettingsServices services;
-    services.refresh_models = [this](const std::string &endpoint, std::function<void(SettingsCatalogResult)> done) {
-        catalog_->refresh(endpoint, [done](CatalogResult result) {
-            SettingsCatalogResult converted;
-            converted.status = catalog_status(result.status);
-            for (const auto &model : result.models) {
-                converted.models.push_back({model.id, model.asr, model.cleanup, model.remote});
+    setup_ = std::make_unique<lemonvox::ModelSetupClient>(*catalog_transport_, SetupTimers::schedule,
+        [this](lemonvox::ModelSetupClient::Snapshot view) {
+            if (setup_catalog_done_) {
+                SettingsCatalogResult result;
+                result.status = view.available ? SettingsCatalogResult::Status::ok : SettingsCatalogResult::Status::network;
+                result.installation_supported = view.management_supported;
+                result.setup_active = view.active;
+                result.message = utf8_to_wide(view.message);
+                for (const auto &model : view.catalog.models)
+                    result.models.push_back({model.id, model.asr, model.cleanup, model.remote, model.downloaded, model.loaded, model.loaded_known, model.size_gb});
+                setup_catalog_done_(std::move(result));
             }
-            converted.message = utf8_to_wide(result.safe_message);
-            if (result.status == CatalogStatus::http && converted.message.empty()) {
-                converted.message = L"HTTP " + std::to_wstring(result.http_status);
+            if (setup_install_done_) {
+                auto done = setup_install_done_;
+                if (!view.active) setup_install_done_ = {};
+                done(utf8_to_wide(view.message), !view.active, !view.installed_id.empty());
             }
-            done(std::move(converted));
         });
+    services.refresh_models = [this](const std::string &endpoint, std::function<void(SettingsCatalogResult)> done) {
+        setup_catalog_done_ = std::move(done);
+        lemonvox::ProtocolConfiguration config; endpoint_facts(endpoint, config.endpoint);
+        setup_->refresh(std::move(config));
     };
+    services.install_model = [this](const std::string &endpoint, const std::string &id, bool asr, std::function<void(std::wstring, bool, bool)> done) {
+        lemonvox::ProtocolEndpointFacts facts;
+        if (!endpoint_is_valid(endpoint, &facts) || facts.canonical_base_url != setup_->snapshot().endpoint) {
+            done(L"Server endpoint changed. Refresh models before setup.", true, false); return;
+        }
+        setup_install_done_ = std::move(done);
+        setup_->install(id, asr ? LV_MODEL_ASR : LV_MODEL_CLEANUP, true);
+    };
+    services.cancel_install = [this] { setup_->cancel(); };
     services.list_devices = [] {
         std::vector<SettingsDevice> devices;
         for (const auto &device : list_capture_devices().devices) devices.push_back({device.id, device.name});
@@ -279,7 +319,11 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
         if (!store_.save(updated)) return false;
         // Applies to the next operation; a running one keeps its snapshot.
         preferences_->replace(updated);
-        capture_->set_device_id(updated.capture_device_id);
+        if (capture_->device_id() != updated.capture_device_id) {
+            capture_->set_device_id(updated.capture_device_id);
+            if (sample_wav_.empty()) capture_->prepare();
+        }
+        health_->set_endpoint(updated.endpoint);
         return true;
     };
     services.open_microphone_privacy = [] { open_uri(L"ms-settings:privacy-microphone"); };
@@ -287,6 +331,19 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
 
     open_settings_signal_ = [this] { open_settings(); };
     instance_app_ = this;
+    WinHttpTransport::Options health_options;
+    health_options.default_request_timeout_ms = 3000;
+    health_options.resource_timeout_ms = 3000;
+    health_transport_ = std::make_unique<WinHttpTransport>(executor_, health_options);
+    health_ = std::make_unique<ServerHealthMonitor>(*health_transport_, [] {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }, [this](LVServerHealthStatus status) {
+        if (settings_) settings_->set_server_health(status);
+    });
+    health_->set_endpoint(current.endpoint);
+    health_timer_ = SetTimer(nullptr, 0, 1000, [](HWND, UINT, UINT_PTR, DWORD) {
+        if (instance_app_ && instance_app_->health_) instance_app_->health_->tick();
+    });
     foreground_hook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
         &App::foreground_changed, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     WNDCLASSEXW signal_class{};
@@ -323,10 +380,13 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
     // Orderly shutdown: stop input sources, then the workflow (which shuts down
     // every adapter), then the executor, then windows.
     if (foreground_hook_) UnhookWinEvent(foreground_hook_);
+    if (health_timer_) KillTimer(nullptr, health_timer_);
+    health_->shutdown();
+    health_transport_->shutdown();
     instance_app_ = nullptr;
     trigger_->shutdown();
     controller_->shutdown();
-    catalog_.reset();
+    SetupTimers::shutdown(); setup_.reset();
     catalog_transport_->shutdown();
     executor_.shutdown();
     settings_.reset();
@@ -482,9 +542,21 @@ void App::open_settings() {
 void App::refresh_tray() {
     ui::TrayStatus status;
     status.activity = activity_;
-    status.copy_available = controller_ && controller_->has_pending_text();
+    status.copy_available = controller_ && controller_->has_last_transcription()
+        && controller_->phase() != WorkflowPhase::inserting && !insertion_->clipboard_busy();
     status.detail = tray_detail_;
     tray_->set_status(status);
+}
+
+void App::copy_last_transcription() {
+    if (insertion_->clipboard_busy()) return;
+    if (controller_->copy_last_transcription([](const std::string &text) { return copy_text_to_clipboard(text); })) {
+        ui::IndicatorState state;
+        state.mode = ui::IndicatorMode::success;
+        state.message = L"Copied \u00B7 paste with Ctrl+V";
+        indicator_->set_state(state);
+    }
+    refresh_tray();
 }
 
 void App::copy_pending() {

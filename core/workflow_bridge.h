@@ -30,6 +30,7 @@ typedef enum {
     LV_WORKFLOW_ADAPTER_RESPONSE,
     LV_WORKFLOW_ADAPTER_TARGET_CHANGED,
     LV_WORKFLOW_ADAPTER_INSERTION_UNAVAILABLE,
+    LV_WORKFLOW_ADAPTER_TIMEOUT,
 } LVWorkflowAdapterError;
 
 typedef enum {
@@ -77,13 +78,23 @@ typedef enum {
     LV_WORKFLOW_DIAGNOSTIC_DICTATION_FAILED,
 } LVWorkflowDiagnosticEvent;
 
-typedef struct {
+typedef struct LVWorkflowConfig {
     LVEndpointFacts endpoint;
     LVProtocolSlice preference_endpoint;
     LVProtocolSlice asr_model;
     LVProtocolSlice cleanup_model;
     LVProtocolSlice cleanup_prompt;
     uint8_t insert_current_target;
+    uint8_t paste_at_current_focus;
+#ifdef __cplusplus
+    LVCleanupBackend cleanup_backend = LV_CLEANUP_BACKEND_GENERIC;
+    LVCleanupThinking cleanup_thinking = LV_CLEANUP_THINKING_DISABLED;
+    uint32_t cleanup_context_tokens = 0;
+#else
+    LVCleanupBackend cleanup_backend;
+    LVCleanupThinking cleanup_thinking;
+    uint32_t cleanup_context_tokens;
+#endif
 } LVWorkflowConfig;
 
 typedef struct {
@@ -182,6 +193,14 @@ void lv_workflow_shutdown(LVWorkflow *workflow);
  */
 int lv_workflow_destroy(LVWorkflow *workflow);
 int lv_workflow_is_shutdown(const LVWorkflow *workflow);
+
+/*
+ * Read-only, non-consuming view of the latest nonempty ASR/cleaned text.
+ * Empty for null/shut-down handles or before a transcription is available.
+ * Borrowed bytes remain valid only until the next workflow mutation or destroy;
+ * callers must copy synchronously on the same serialized executor.
+ */
+LVProtocolSlice lv_workflow_last_transcription(const LVWorkflow *workflow);
 
 /*
  * Emergency no-callback teardown that consumes the handle. It suppresses all

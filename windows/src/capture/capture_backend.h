@@ -36,6 +36,9 @@ public:
     // Signaled when audio is ready or a device change needs attention.
     virtual HANDLE ready_event() const = 0;
     virtual CaptureFailureReason start() = 0;
+    // Stops capture and discards unread packets so the next start is fresh.
+    // On failure the caller must release the stream.
+    virtual bool stop_and_reset() = 0;
     // Hands every available packet to sink; data is nullptr for silent packets.
     virtual CaptureFailureReason read(const PacketSink &sink) = 0;
 };

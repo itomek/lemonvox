@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=LemonVox
+Comment=Dictation; requires a separately running Lemonade or compatible OpenAI-compatible server
+Exec=lemonvox --settings
+Icon=audio-input-microphone-symbolic
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupNotify=true
+DBusActivatable=true
+Actions=Settings;
+
+[Desktop Action Settings]
+Name=Settings
+Exec=lemonvox --settings

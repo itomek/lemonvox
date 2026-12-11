@@ -27,19 +27,42 @@ private enum SettingsPreferenceError: LocalizedError {
     }
 }
 
+enum SettingsPersistence {
+    struct Failure: LocalizedError {
+        var errorDescription: String? { "Settings could not be written. Check storage space and preferences-folder permissions, then retry; previous settings were retained." }
+    }
+    static func write(_ values:[String:Any], removing:[String] = [], defaults:UserDefaults = .standard,
+                      flush: (() -> Bool)? = nil) throws {
+        let keys=Array(values.keys)+removing
+        let previous=keys.map { ($0,defaults.object(forKey:$0)) }
+        for (key,value) in values { defaults.set(value,forKey:key) }
+        for key in removing { defaults.removeObject(forKey:key) }
+        guard (flush?() ?? defaults.synchronize()) else {
+            for (key,value) in previous {
+                if let value { defaults.set(value,forKey:key) } else { defaults.removeObject(forKey:key) }
+            }
+            _=defaults.synchronize()
+            throw Failure()
+        }
+    }
+}
+
 enum RunningAppVersion {
     static func display(info: [String: Any]) -> String {
         AppIdentity(info: info, path: "").version
     }
 }
 
-@MainActor final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
+@MainActor final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSTableViewDataSource, NSTableViewDelegate {
     let window: NSWindow
     let appVersion = NSTextField(labelWithString: RunningAppVersion.display(info: Bundle.main.infoDictionary ?? [:]))
+    let serverIndicator = NSImageView()
+    let serverStatus = NSTextField(labelWithString: "Checking configured server…")
+    let serverRequirement = NSTextField(wrappingLabelWithString: "Checking the configured inference server.")
     let scroll = NSScrollView()
     let categoryList = NSTableView()
     var scrolls: [NSScrollView] = []
-    private let categories = ["General", "Models & Providers", "Diagnostics"]
+    private let categories = ["General", "Models & Providers", "Diagnostics", "Advanced"]
     let trigger = TriggerControl(frame:.zero)
     let cancellationTrigger = TriggerControl(frame:.zero, allowsDoubleTap:false, initialChoice:.defaultMacCancellation)
     let appearance = NSPopUpButton()
@@ -47,18 +70,31 @@ enum RunningAppVersion {
     let automaticChecks=NSButton(checkboxWithTitle:"Check for updates automatically",target:nil,action:nil)
     let automaticInstallation=NSButton(checkboxWithTitle:"Download and install updates automatically",target:nil,action:nil)
     var updatePreferences:(() -> (Bool,Bool))?
-    var saveUpdatePreferences:((Bool,Bool) -> Void)?
-    let currentField = NSButton(checkboxWithTitle:"Insert into field selected at completion",target:nil,action:nil)
-    private var saveGeneralPreferences: ((TriggerChoice,TriggerChoice,AppearanceChoice,Bool) throws -> Void)?
-    private var saveLegacyPreferences: ((TriggerChoice,Bool,Bool) throws -> Void)?
+    var saveUpdatePreferences:((Bool,Bool) throws -> Void)?
+    private var saveGeneralPreferences: ((TriggerChoice,TriggerChoice,AppearanceChoice) throws -> Void)?
     let endpoint = NSTextField()
     let transcription = ModelPicker()
     let cleanup = ModelPicker()
     let prompt = NSTextView()
+    let cleanupBackend = NSPopUpButton()
+    let cleanupThinking = NSButton(checkboxWithTitle:"Use server thinking default (Lemonade only)", target:nil, action:nil)
+    private var cleanupContextTokens: UInt32 = 0
+    let advancedStatus = NSTextField(wrappingLabelWithString: "")
     let status = NSTextField(wrappingLabelWithString: "")
-    let version = NSTextField(labelWithString: "Tested with Lemonade 2026.44.1")
+    let version = NSTextField(labelWithString: "Server version not checked")
+    let setupTranscription = NSButton(title: "Set up transcription…", target: nil, action: nil)
+    let setupCleanup = NSButton(title: "Set up cleanup…", target: nil, action: nil)
+    let cancelSetup = NSButton(title: "Cancel download", target: nil, action: nil)
+    let setupProgress = NSProgressIndicator()
+    let setupStatus = NSTextField(wrappingLabelWithString: "Choose a model, then use Set up if a download is needed. The inference server downloads model files; loading an installed model into memory is separate.")
+    typealias Installer = (String, String, LVModelPurpose, ModelSetupCatalog, @escaping (ModelInstallUpdate) async -> Void) async throws -> Void
+    private let installModel: Installer?
+    var confirmModelDownload: ((String, Double?) async -> Bool)?
+    private var modelCatalog: ModelSetupCatalog?
+    private var setupTask: Task<Void, Never>?
+    private(set) var installing = false
+    private var setupGeneration = 0
     let retry = NSButton(title: "Refresh", target: nil, action: nil)
-    let save = NSButton(title: "Save", target: nil, action: nil)
     let accessibilityOpen=NSButton(title:"Accessibility…",target:nil,action:nil)
     let accessibilityRetry=NSButton(title:"Check Again",target:nil,action:nil)
     let accessibilityStatus=NSTextField(wrappingLabelWithString:"")
@@ -66,9 +102,9 @@ enum RunningAppVersion {
     var retryAccessibility:(() -> Void)?
     let logPath = NSTextField(wrappingLabelWithString: "")
     let debugDiagnostics = NSButton(checkboxWithTitle:"Enable Debug diagnostic traces",target:nil,action:nil)
-    let debugDiagnosticsDetail = NSTextField(wrappingLabelWithString:"Debug adds fixed trace events. It never stores dictated text, audio, credentials, private fields, clipboard content, or full provider responses.")
-    var saveDiagnosticPreferences: (Bool) -> Void = { enabled in
-        UserDefaults.standard.set(enabled, forKey: DiagnosticLog.debugEnabledPreferenceKey)
+    let debugDiagnosticsDetail = NSTextField(wrappingLabelWithString:"Debug adds fixed trace events and numeric cleanup timing/token counts. It never stores dictated text, audio, credentials, private fields, clipboard content, or full provider responses.")
+    var saveDiagnosticPreferences: (Bool) throws -> Void = { enabled in
+        try SettingsPersistence.write([DiagnosticLog.debugEnabledPreferenceKey:enabled])
     }
     private let log: DiagnosticLog
     private let discover: (String) async throws -> DiscoveredModels
@@ -79,18 +115,26 @@ enum RunningAppVersion {
     private var previousMenu: NSMenu?
     private var saveConfig: ((DictationConfig) throws -> Void)?
     private var didClose: (() -> Void)?
+    private var lastGeneral: (TriggerChoice, TriggerChoice, AppearanceChoice)?
+    private var lastConfig: DictationConfig?
+    private var populating = false
+    private var autosaveTask: Task<Void, Never>?
+    private var configurationError: String?
     var loading = false
 
     init(log: DiagnosticLog = .shared, discover: @escaping (String) async throws -> DiscoveredModels,
-         readVersion: @escaping (String) async -> String? = { _ in nil }) {
-        self.log = log; self.discover = discover; self.readVersion = readVersion
+         readVersion: @escaping (String) async -> String? = { _ in nil },
+         install: Installer? = nil) {
+        self.log = log; self.discover = discover; self.readVersion = readVersion; self.installModel = install
         window = NSWindow(contentRect: NSRect(x:0,y:0,width:820,height:690),
             styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
         super.init()
         window.title = "\(AppIdentity.running.name) Settings"; window.isReleasedWhenClosed = false; window.delegate = self
         window.minSize=NSSize(width:820,height:480)
-        trigger.onChange = { [weak self] in self?.shortcutStatus.stringValue="" }
-        cancellationTrigger.onChange = { [weak self] in self?.shortcutStatus.stringValue="" }
+        trigger.onChange = { [weak self] in self?.saveGeneral() }
+        cancellationTrigger.onChange = { [weak self] in self?.saveGeneral() }
+        transcription.onChange = { [weak self] in self?.updateSetupStatus(); self?.saveConfiguration() }
+        cleanup.onChange = { [weak self] in self?.updateSetupStatus(); self?.saveConfiguration() }
         guard let root = window.contentView else { return }
         scroll.frame=NSRect(x:180,y:52,width:640,height:638); scroll.autoresizingMask=[.width,.height]
         scroll.hasVerticalScroller=true; scroll.drawsBackground=false
@@ -109,12 +153,12 @@ enum RunningAppVersion {
         transcription.setAccessibilityLabel("Transcription model"); cleanup.setAccessibilityLabel("Cleanup model")
         label("Transcription model", 502); transcription.frame = NSRect(x:24,y:472,width:592,height:28); view.addSubview(transcription)
         label("Cleanup model", 438); cleanup.frame = NSRect(x:24,y:408,width:592,height:28); view.addSubview(cleanup)
-        let routing = NSTextField(wrappingLabelWithString:"Models and provider credentials are managed in Lemonade. Remote cleanup choices send dictated text through Lemonade to that provider.")
+        let routing = NSTextField(wrappingLabelWithString:"Models and provider credentials are managed in your server. Remote cleanup choices send dictated text through that server to its provider.")
         routing.frame = NSRect(x:24,y:362,width:592,height:38); routing.font = .systemFont(ofSize:11); routing.textColor = .secondaryLabelColor; view.addSubview(routing)
         label("Cleanup prompt", 334)
         let promptScroll = NSScrollView(frame:NSRect(x:24,y:228,width:592,height:100)); promptScroll.hasVerticalScroller=true; promptScroll.borderType = .bezelBorder
         prompt.frame = promptScroll.bounds; prompt.isRichText=false; prompt.font = .systemFont(ofSize:12); prompt.isVerticallyResizable=true; prompt.autoresizingMask=[.width]
-        prompt.textContainer?.widthTracksTextView=true; promptScroll.documentView=prompt; view.addSubview(promptScroll)
+        prompt.delegate=self; prompt.textContainer?.widthTracksTextView=true; promptScroll.documentView=prompt; view.addSubview(promptScroll)
         label("Diagnostics", 198)
         debugDiagnostics.frame=NSRect(x:24,y:170,width:592,height:24)
         debugDiagnostics.setAccessibilityLabel("Enable Debug diagnostic traces")
@@ -148,7 +192,6 @@ enum RunningAppVersion {
         appearance.setAccessibilityLabel("Appearance")
         appearance.toolTip="Auto follows the current macOS appearance."
         view.addSubview(appearance)
-        currentField.frame=NSRect(x:24,y:640,width:592,height:24); view.addSubview(currentField)
         shortcutStatus.frame=NSRect(x:24,y:592,width:592,height:30)
         shortcutStatus.font = .systemFont(ofSize:11); shortcutStatus.textColor = .secondaryLabelColor
         view.addSubview(shortcutStatus)
@@ -156,11 +199,12 @@ enum RunningAppVersion {
         let generalView = NSView(frame:NSRect(x:0,y:0,width:640,height:638))
         let modelsView = NSView(frame:NSRect(x:0,y:0,width:640,height:638))
         let diagnosticsView = NSView(frame:NSRect(x:0,y:0,width:640,height:638))
+        let advancedView = NSView(frame:NSRect(x:0,y:0,width:640,height:638))
         for control in view.subviews {
             let y = control.frame.minY
             let destination: NSView
             let offset: CGFloat
-            if y >= 680 || control === currentField || control === shortcutStatus { destination = generalView; offset = 430 }
+            if y >= 680 || control === shortcutStatus { destination = generalView; offset = 430 }
             else if y >= 228 { destination = modelsView; offset = 32 }
             else { destination = diagnosticsView; offset = -418 }
             control.removeFromSuperview()
@@ -169,14 +213,49 @@ enum RunningAppVersion {
             else { control.autoresizingMask = [.width] }
             destination.addSubview(control)
         }
+        // Keep model selection, cleanup policy, and explicit setup in separate
+        // vertical sections of the same scrollable document.
+        modelsView.frame.size.height += 70
+        for control in modelsView.subviews { control.frame.origin.y += 70 }
+        // Setup occupies the bottom section; discovery never starts a download.
+        setupTranscription.frame=NSRect(x:24,y:156,width:196,height:30)
+        setupCleanup.frame=NSRect(x:228,y:156,width:178,height:30)
+        cancelSetup.frame=NSRect(x:414,y:156,width:202,height:30)
+        setupTranscription.target=self; setupTranscription.action=#selector(setUpTranscription)
+        setupCleanup.target=self; setupCleanup.action=#selector(setUpCleanup)
+        cancelSetup.target=self; cancelSetup.action=#selector(cancelModelSetup); cancelSetup.isHidden=true
+        setupProgress.frame=NSRect(x:24,y:132,width:592,height:14)
+        setupProgress.style = .bar; setupProgress.isIndeterminate=true; setupProgress.isHidden=true
+        setupStatus.frame=NSRect(x:24,y:16,width:592,height:104)
+        setupStatus.font = .systemFont(ofSize:11); setupStatus.isSelectable=true
+        setupStatus.setAccessibilityLabel("Model setup status")
+        for control in [setupTranscription, setupCleanup, cancelSetup, setupProgress, setupStatus] {
+            modelsView.addSubview(control)
+        }
+        let backendLabel = NSTextField(labelWithString:"Cleanup API")
+        backendLabel.frame = NSRect(x:24,y:576,width:140,height:20); advancedView.addSubview(backendLabel)
+        cleanupBackend.addItems(withTitles:["OpenAI compatible", "Lemonade"])
+        cleanupBackend.frame = NSRect(x:170,y:548,width:446,height:28)
+        cleanupBackend.setAccessibilityLabel("Cleanup API")
+        advancedView.addSubview(cleanupBackend)
+        cleanupThinking.frame = NSRect(x:24,y:514,width:592,height:24)
+        advancedView.addSubview(cleanupThinking)
+        let cleanupHelp = NSTextField(wrappingLabelWithString:"Lemonade disables thinking unless the server-default override is selected. OpenAI-compatible mode sends no Lemonade thinking options; the server controls thinking.")
+        cleanupHelp.frame = NSRect(x:24,y:408,width:592,height:88)
+        cleanupHelp.font = .systemFont(ofSize:11); cleanupHelp.textColor = .secondaryLabelColor
+        advancedView.addSubview(cleanupHelp)
+        advancedStatus.frame=NSRect(x:24,y:324,width:592,height:72)
+        advancedStatus.textColor = .systemRed; advancedStatus.font = .systemFont(ofSize:11)
+        advancedView.addSubview(advancedStatus)
         scroll.removeFromSuperview()
-        for document in [generalView, modelsView, diagnosticsView] {
-            let pane = NSScrollView(frame:NSRect(x:180,y:52,width:640,height:638))
+        for document in [generalView, modelsView, diagnosticsView, advancedView] {
+            let pane = NSScrollView(frame:NSRect(x:180,y:96,width:640,height:594))
             pane.autoresizingMask = [.width,.height]; pane.hasVerticalScroller = true; pane.drawsBackground = false
             document.autoresizingMask = [.width]; pane.documentView = document
             root.addSubview(pane); scrolls.append(pane)
+            pane.contentView.scroll(to:NSPoint(x:0,y:max(0,document.frame.height-pane.contentView.bounds.height)))
         }
-        let sidebar = NSScrollView(frame:NSRect(x:0,y:52,width:180,height:638))
+        let sidebar = NSScrollView(frame:NSRect(x:0,y:0,width:180,height:690))
         sidebar.autoresizingMask = [.height]; sidebar.drawsBackground = false
         sidebar.contentInsets = NSEdgeInsets(top:8,left:8,bottom:8,right:8)
         let categoryColumn = NSTableColumn(identifier:NSUserInterfaceItemIdentifier("category"))
@@ -196,16 +275,37 @@ enum RunningAppVersion {
         appVersion.autoresizingMask=[.width]; appVersion.toolTip=appVersion.stringValue
         appVersion.setAccessibilityLabel("Running \(AppIdentity.running.name) version and build")
         generalView.addSubview(appVersion)
-        save.target=self; save.action=#selector(saveSettings); save.bezelStyle = .rounded; save.keyEquivalent="\r"; save.frame=NSRect(x:706,y:16,width:90,height:30); save.autoresizingMask = [.minXMargin]; root.addSubview(save)
+        serverIndicator.frame=NSRect(x:204,y:62,width:14,height:14)
+        serverIndicator.image=NSImage(systemSymbolName:"circle.fill", accessibilityDescription:nil)
+        serverIndicator.setAccessibilityElement(false)
+        root.addSubview(serverIndicator)
+        serverStatus.frame=NSRect(x:226,y:60,width:570,height:20)
+        serverStatus.font = .systemFont(ofSize:12,weight:.medium); serverStatus.autoresizingMask = [.width]
+        root.addSubview(serverStatus)
+        serverRequirement.frame=NSRect(x:226,y:12,width:570,height:44)
+        serverRequirement.font = .systemFont(ofSize:11); serverRequirement.textColor = .secondaryLabelColor
+        serverRequirement.autoresizingMask = [.width]; serverRequirement.isSelectable = true
+        serverRequirement.setAccessibilityLabel("Inference server status detail")
+        root.addSubview(serverRequirement)
+        setServerHealth(LV_SERVER_HEALTH_CHECKING)
+        for control in [appearance, cleanupBackend, cleanupThinking, debugDiagnostics, automaticChecks, automaticInstallation] as [NSControl] {
+            control.target=self; control.action=#selector(saveSettings)
+        }
     }
     func show(config: DictationConfig, save: @escaping (DictationConfig) throws -> Void, close: @escaping () -> Void) {
         if window.isVisible { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true); return }
-        saveConfig=save; didClose=close
+        populating=true
+        defer { populating=false }
+        saveConfig=save; didClose=close; lastConfig=config
         let updates=updatePreferences?() ?? (true,false)
         automaticChecks.state=updates.0 ? .on : .off
         automaticInstallation.state=updates.1 ? .on : .off
         debugDiagnostics.state=log.debugEnabled ? .on : .off
         endpoint.stringValue=config.endpoint; prompt.string=config.cleanupPrompt
+        cleanupBackend.selectItem(at:config.cleanupBackend == .lemonade ? 1 : 0)
+        cleanupThinking.state = config.cleanupThinking == .serverDefault ? .on : .off
+        cleanupThinking.isEnabled=config.cleanupBackend == .lemonade
+        cleanupContextTokens = config.cleanupContextTokens
         populate(transcription, models:[], selected:config.asrModel)
         populate(cleanup, models:[], selected:config.cleanupModel)
         previousMenu=NSApp.mainMenu; installEditingMenu()
@@ -251,37 +351,42 @@ enum RunningAppVersion {
     }
     private func selected(_ picker:ModelPicker) -> String { picker.selectedID }
     private func populate(_ picker:ModelPicker, models:[LocalModel], selected:String) {
-        picker.update(choices:models.map { ModelChoice(id:$0.id,title:$0.id + ($0.cloud_provider == nil ? " · local" : " · remote")) },selected:selected)
+        picker.update(choices:models.map { ModelChoice(id:$0.id,title:$0.id + ($0.cloud_provider != nil ? " · remote" : ($0.downloaded == false ? " · download required" : " · installed"))) },selected:selected)
     }
     func controlTextDidChange(_ notification: Notification) {
         guard notification.object as? NSTextField === endpoint else { return }
+        invalidateModelSetup(); modelCatalog=nil
         generation += 1; refreshTask?.cancel(); versionTask?.cancel(); loading=false
         status.stringValue="Endpoint changed. Refresh models to discover available choices."
-        version.stringValue="Tested with Lemonade 2026.44.1 · connected version not checked"
+        updateSetupStatus()
+        version.stringValue="Server version not checked"
+        scheduleAutosave()
     }
     @objc func refresh() {
+        guard !installing else { return }
         refreshTask?.cancel(); versionTask?.cancel(); generation += 1
         let current=generation; let base=endpoint.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
-        loading=true; status.stringValue="Loading models from Lemonade…"; retry.title="Refresh"
-        version.stringValue="Tested with Lemonade 2026.44.1 · checking connected version…"
+        loading=true; status.stringValue="Loading models from server…"; retry.title="Refresh"
+        version.stringValue="Checking server version…"
         log.record(.discoveryStarted)
         refreshTask=Task { [weak self] in
             guard let self else { return }
             do {
                 let models=try await self.discover(base)
                 guard !Task.isCancelled, self.generation == current, self.window.isVisible else { return }
-                self.loading=false
+                self.loading=false; self.modelCatalog=models.setupCatalog
                 let asr=self.selected(self.transcription), chat=self.selected(self.cleanup)
                 self.populate(self.transcription,models:models.transcription,selected:asr)
                 self.populate(self.cleanup,models:models.cleanup,selected:chat)
                 self.status.stringValue=models.transcription.isEmpty || models.cleanup.isEmpty
-                    ? (models.reason ?? "No compatible models for one or both tasks. Lemonade supplied no reason; existing choices are preserved.")
+                    ? (models.reason ?? "No compatible models for one or both tasks. The server supplied no reason; existing choices are preserved.")
                     : "Models available. Choose transcription and cleanup independently."
-                self.status.toolTip=self.status.stringValue
+                self.status.toolTip=self.status.stringValue; self.updateSetupStatus()
                 self.log.record(.discoverySucceeded); self.refreshLogs()
             } catch {
                 guard !Task.isCancelled, self.generation == current, self.window.isVisible else { return }
-                self.loading=false; self.status.stringValue=SafeDisplay.error(error); self.status.toolTip=self.status.stringValue
+                self.loading=false; self.modelCatalog=nil; self.updateSetupStatus(serverAvailable:false)
+                self.status.stringValue=SafeDisplay.error(error); self.status.toolTip=self.status.stringValue
                 self.log.record(.discoveryFailed,error:error); self.refreshLogs()
             }
         }
@@ -289,8 +394,112 @@ enum RunningAppVersion {
             guard let self else { return }
             let actual=await self.readVersion(base)
             guard !Task.isCancelled, self.generation == current, self.window.isVisible else { return }
-            self.version.stringValue="Tested with Lemonade 2026.44.1 · connected: " + (actual ?? "unavailable")
+            self.version.stringValue="Server version: " + (actual ?? "unavailable")
         }
+    }
+    func updateSetupStatus(serverAvailable: Bool = true) {
+        guard !installing else { return }
+        guard let catalog=modelCatalog else {
+            setupStatus.stringValue=serverAvailable
+                ? "Models are installed in the inference server. Choose a model and refresh to check setup. For other OpenAI-compatible servers, open that server’s model manager, install/configure a transcription and chat model, then refresh here."
+                : "Server unavailable. Start or reconnect to the configured inference server, then refresh. Existing model choices are preserved."
+            return
+        }
+        let asr=catalog.info(modelID:transcription.selectedID,purpose:LV_MODEL_ASR)
+        let chat=catalog.info(modelID:cleanup.selectedID,purpose:LV_MODEL_CLEANUP)
+        setupStatus.stringValue="Transcription: " + asr.message + "\nCleanup: " + chat.message
+        setupStatus.toolTip=setupStatus.stringValue
+    }
+    @objc func setUpTranscription() { beginModelSetup(purpose:LV_MODEL_ASR) }
+    @objc func setUpCleanup() { beginModelSetup(purpose:LV_MODEL_CLEANUP) }
+    func beginModelSetup(purpose: LVModelPurpose) {
+        guard !installing, !loading else { return }
+        setupStatus.scrollToVisible(setupStatus.bounds)
+        let picker = purpose == LV_MODEL_ASR ? transcription : cleanup
+        let modelID=picker.selectedID
+        guard !modelID.isEmpty else {
+            setupStatus.stringValue="No model selected. Choose a model first; entries marked ‘download required’ can be installed after confirmation."
+            picker.openPicker(); return
+        }
+        guard let catalog=modelCatalog else { updateSetupStatus(); return }
+        let info=catalog.info(modelID:modelID,purpose:purpose)
+        guard info.canInstall, let installModel else { setupStatus.stringValue=info.message; return }
+        let base=endpoint.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        let current=generation
+        setupGeneration += 1; let setupToken=setupGeneration
+        installing=true; retry.isEnabled=false; setupTranscription.isEnabled=false; setupCleanup.isEnabled=false
+        setupTask=Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.setupGeneration == setupToken { self.resetSetupControls() }
+            }
+            let consent: Bool
+            if let confirm=self.confirmModelDownload { consent=await confirm(modelID,catalog.sizeGB(modelID:modelID)) }
+            else { consent=await self.confirmDownload(modelID:modelID,sizeGB:catalog.sizeGB(modelID:modelID)) }
+            guard consent, !Task.isCancelled, self.generation == current, self.window.isVisible else { return }
+            self.cancelSetup.isHidden=false; self.setupProgress.isHidden=false; self.setupProgress.isIndeterminate=true; self.setupProgress.startAnimation(nil)
+            self.setupStatus.stringValue="Starting download of \(modelID) in the inference server…"
+            do {
+                try await installModel(base,modelID,purpose,catalog) { [weak self] update in
+                    await MainActor.run {
+                        guard let self, self.generation == current, self.setupGeneration == setupToken, self.installing, !Task.isCancelled else { return }
+                        self.setupProgress.isIndeterminate=update.percent < 0
+                        if update.percent >= 0 { self.setupProgress.doubleValue=update.percent }
+                        self.setupStatus.stringValue=update.message
+                    }
+                }
+                try Task.checkCancellation()
+                let models=try await self.discover(base)
+                try Task.checkCancellation()
+                guard self.generation == current, self.window.isVisible,
+                    self.endpoint.stringValue.trimmingCharacters(in:.whitespacesAndNewlines) == base else { return }
+                guard let fresh=models.setupCatalog else { throw ModelSetupFailure(message:"Could not verify installation. Refresh the server catalog and retry; existing settings are preserved.") }
+                let ready=fresh.info(modelID:modelID,purpose:purpose)
+                guard ready.state == LV_SETUP_READY || ready.state == LV_SETUP_INSTALLED_NOT_LOADED else {
+                    throw ModelSetupFailure(message:"The server has not confirmed an installed, compatible model. Refresh and retry; existing settings are preserved.")
+                }
+                let asr=self.transcription.selectedID, chat=self.cleanup.selectedID
+                self.modelCatalog=fresh
+                self.populate(self.transcription,models:models.transcription,selected:asr)
+                self.populate(self.cleanup,models:models.cleanup,selected:chat)
+                // A newer explicit draft choice wins over this setup completion.
+                if picker.selectedID == modelID, let choice=picker.choices.first(where: { $0.id == modelID }) { picker.commit(choice) }
+                self.setupStatus.stringValue="Installation verified. " + ready.message
+            } catch is CancellationError {
+                if self.generation == current { self.setupStatus.stringValue="Download canceled. The server was asked to stop; refresh to check its current state, then use Set up to retry. Existing settings are preserved." }
+            } catch {
+                guard self.generation == current else { return }
+                self.setupStatus.stringValue=SafeDisplay.error(error) + " Check the server’s network connection, free disk space and model-directory permissions, then use Set up to retry. Existing settings are preserved."
+            }
+        }
+    }
+    func downloadConfirmation(modelID: String, sizeGB: Double?) -> NSAlert {
+        // The caller has already validated the exact ID against the core catalog.
+        // Plain native text needs no markup escaping or credential redaction.
+        let alert=NSAlert(); alert.messageText="Download model through the inference server?"
+        let size=sizeGB.map { String(format:" Estimated model size: %.2f GB.",$0) } ?? " The server has not supplied a size; this may be a large download."
+        alert.informativeText="The configured inference server will download \(modelID) to its model storage. This uses that server’s network connection and disk space." + size + " Loading installed files into memory happens separately when dictation needs them."
+        alert.addButton(withTitle:"Download model"); alert.addButton(withTitle:"Cancel")
+        return alert
+    }
+    private func confirmDownload(modelID: String, sizeGB: Double?) async -> Bool {
+        let alert=downloadConfirmation(modelID:modelID,sizeGB:sizeGB)
+        return await withCheckedContinuation { continuation in
+            alert.beginSheetModal(for:window) { response in continuation.resume(returning:response == .alertFirstButtonReturn) }
+        }
+    }
+    private func resetSetupControls() {
+        installing=false; setupTask=nil; retry.isEnabled=true
+        setupTranscription.isEnabled=true; setupCleanup.isEnabled=true
+        cancelSetup.isHidden=true; setupProgress.stopAnimation(nil); setupProgress.isHidden=true
+    }
+    private func invalidateModelSetup() {
+        setupTask?.cancel(); setupGeneration += 1; resetSetupControls()
+        if let sheet=window.attachedSheet { window.endSheet(sheet,returnCode:.alertSecondButtonReturn) }
+    }
+    @objc func cancelModelSetup() {
+        setupTask?.cancel()
+        if installing { setupStatus.stringValue="Canceling download through the inference server…" }
     }
     private var selectedAppearance: AppearanceChoice {
         switch appearance.indexOfSelectedItem {
@@ -307,52 +516,100 @@ enum RunningAppVersion {
         }
     }
     func showPreferences(trigger choice:TriggerChoice, cancellation:TriggerChoice,
-                         appearance choiceAppearance:AppearanceChoice, current:Bool,
-                         save:@escaping (TriggerChoice,TriggerChoice,AppearanceChoice,Bool) throws -> Void) {
+                         appearance choiceAppearance:AppearanceChoice,
+                         save:@escaping (TriggerChoice,TriggerChoice,AppearanceChoice) throws -> Void) {
+        populating=true
         trigger.update(choice); cancellationTrigger.update(cancellation); selectAppearance(choiceAppearance)
-        currentField.state=current ? .on : .off; shortcutStatus.stringValue=""
-        saveGeneralPreferences=save; saveLegacyPreferences=nil
+        populating=false
+        shortcutStatus.stringValue=""
+        lastGeneral=(choice,cancellation,choiceAppearance)
+        saveGeneralPreferences=save
     }
-    func showPreferences(trigger choice:TriggerChoice,dark:Bool,current:Bool,
-                         save:@escaping (TriggerChoice,Bool,Bool) throws -> Void) {
-        trigger.update(choice); cancellationTrigger.update(.defaultMacCancellation)
-        selectAppearance(dark ? .dark : .automatic); currentField.state=current ? .on : .off
-        shortcutStatus.stringValue=""; saveLegacyPreferences=save; saveGeneralPreferences=nil
+    func textDidChange(_ notification: Notification) { scheduleAutosave() }
+    func textDidEndEditing(_ notification: Notification) { saveSettings() }
+    func controlTextDidEndEditing(_ notification: Notification) { saveSettings() }
+    private func scheduleAutosave() {
+        guard !populating, saveConfig != nil else { return }
+        autosaveTask?.cancel()
+        autosaveTask=Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds:350_000_000) } catch { return }
+            self?.saveConfiguration()
+        }
+    }
+    private func saveGeneral() {
+        guard !populating, let saveGeneralPreferences else { return }
+        do {
+            guard trigger.choice != cancellationTrigger.choice else { throw SettingsPreferenceError.matchingShortcuts }
+            try saveGeneralPreferences(trigger.choice,cancellationTrigger.choice,selectedAppearance)
+            lastGeneral=(trigger.choice,cancellationTrigger.choice,selectedAppearance)
+            shortcutStatus.stringValue=""
+        } catch {
+            shortcutStatus.stringValue=SafeDisplay.error(error)
+            // A rejected shortcut draft must not block a valid appearance edit.
+            if let previous=lastGeneral, previous.2 != selectedAppearance {
+                do {
+                    try saveGeneralPreferences(previous.0,previous.1,selectedAppearance)
+                    lastGeneral=(previous.0,previous.1,selectedAppearance)
+                } catch { shortcutStatus.stringValue=SafeDisplay.error(error) }
+            }
+        }
+    }
+    private func saveConfiguration() {
+        guard !populating, let previous=lastConfig, let saveConfig else { return }
+        var config=DictationConfig(endpoint:endpoint.stringValue.trimmingCharacters(in:.whitespacesAndNewlines),
+            asrModel:selected(transcription),cleanupModel:selected(cleanup),cleanupPrompt:prompt.string,
+            cleanupBackend:cleanupBackend.indexOfSelectedItem == 1 ? .lemonade : .generic,
+            cleanupThinking:cleanupThinking.state == .on ? .serverDefault : .disabled,
+            cleanupContextTokens:cleanupContextTokens)
+        var validationError: String?
+        do { _ = try config.baseURL() }
+        catch { validationError=SafeDisplay.error(error); config.endpoint=previous.endpoint }
+        do {
+            if try JSONEncoder().encode(config) != JSONEncoder().encode(previous) {
+                try saveConfig(config); lastConfig=config; log.record(.configSaved)
+            }
+            if let validationError { status.stringValue=validationError; configurationError=validationError }
+            else if let previousError=configurationError {
+                if status.stringValue == previousError { status.stringValue="Settings saved automatically." }
+                configurationError=nil
+            }
+            advancedStatus.stringValue=""
+        } catch { status.stringValue=SafeDisplay.error(error) + " Previous saved settings retained. Retry after checking storage permissions."; configurationError=status.stringValue; advancedStatus.stringValue=status.stringValue }
     }
     @objc func saveSettings() {
-        let config=DictationConfig(endpoint:endpoint.stringValue.trimmingCharacters(in:.whitespacesAndNewlines),
-            asrModel:selected(transcription),cleanupModel:selected(cleanup),cleanupPrompt:prompt.string)
-        let debugEnabled=debugDiagnostics.state == .on
-        do {
-            trigger.cancelRecording(); cancellationTrigger.cancelRecording()
-            guard trigger.choice != cancellationTrigger.choice else { throw SettingsPreferenceError.matchingShortcuts }
-            _ = try config.baseURL()
-            if let saveGeneralPreferences {
-                try saveGeneralPreferences(trigger.choice,cancellationTrigger.choice,selectedAppearance,currentField.state == .on)
-            } else {
-                try saveLegacyPreferences?(trigger.choice,selectedAppearance == .dark,currentField.state == .on)
-            }
-            try saveConfig?(config)
-            if !AppIdentity.running.isDebug { saveUpdatePreferences?(automaticChecks.state == .on,automaticInstallation.state == .on) }
-            log.debugEnabled=debugEnabled
-            saveDiagnosticPreferences(debugEnabled)
-            log.record(.configSaved)
-            window.close()
+        guard !populating else { return }
+        cleanupThinking.isEnabled=cleanupBackend.indexOfSelectedItem == 1
+        autosaveTask?.cancel(); autosaveTask=nil
+        saveGeneral(); saveConfiguration()
+        if !AppIdentity.running.isDebug {
+            do { try saveUpdatePreferences?(automaticChecks.state == .on,automaticInstallation.state == .on) }
+            catch { shortcutStatus.stringValue=SafeDisplay.error(error) }
         }
-        catch {
-            if error is SettingsPreferenceError || error is TriggerError {
-                shortcutStatus.stringValue=SafeDisplay.error(error); shortcutStatus.toolTip=shortcutStatus.stringValue
-                categoryList.selectRowIndexes(IndexSet(integer:0), byExtendingSelection:false)
-                shortcutStatus.scrollToVisible(shortcutStatus.bounds)
-            } else {
-                status.stringValue=SafeDisplay.error(error); status.toolTip=status.stringValue
-                categoryList.selectRowIndexes(IndexSet(integer:1), byExtendingSelection:false)
-                status.scrollToVisible(status.bounds)
-            }
+        let enabled=debugDiagnostics.state == .on
+        if enabled != log.debugEnabled {
+            do { try saveDiagnosticPreferences(enabled); log.debugEnabled=enabled }
+            catch { logPath.stringValue=SafeDisplay.error(error) }
         }
     }
     @objc func refreshLogs() {
         logPath.stringValue=(log.problem.map { $0 + " · " } ?? "") + log.file.path
+    }
+    func setServerHealth(_ status: LVServerHealthStatus) {
+        switch status {
+        case LV_SERVER_HEALTH_CONNECTED:
+            serverIndicator.contentTintColor = .systemGreen
+            serverStatus.stringValue = "Server connected"
+            serverRequirement.stringValue = "The configured server is reachable. Model availability is checked separately."
+        case LV_SERVER_HEALTH_DISCONNECTED:
+            serverIndicator.contentTintColor = .systemRed
+            serverStatus.stringValue = "Could not connect to configured server"
+            serverRequirement.stringValue = "Requires Lemonade or another OpenAI-compatible server, running separately, with transcription, chat completion and compatible model discovery."
+        default:
+            serverIndicator.contentTintColor = .secondaryLabelColor
+            serverStatus.stringValue = "Checking configured server…"
+            serverRequirement.stringValue = "Checking the configured inference server."
+        }
+        serverStatus.setAccessibilityLabel(serverStatus.stringValue)
     }
     func setAccessibilityStatus(_ text: String) {
         accessibilityStatus.stringValue=text; accessibilityStatus.toolTip=text
@@ -362,11 +619,13 @@ enum RunningAppVersion {
     @objc func openLog() {
         if !NSWorkspace.shared.open(log.file) { logPath.stringValue="Could not open diagnostic log · " + log.file.path }
     }
-    func windowDidResignKey(_ notification:Notification) { trigger.cancelRecording(); cancellationTrigger.cancelRecording() }
+    func windowDidResignKey(_ notification:Notification) { trigger.cancelRecording(); cancellationTrigger.cancelRecording(); saveSettings() }
     func windowWillClose(_ notification: Notification) {
+        saveSettings()
         trigger.cancelRecording(); cancellationTrigger.cancelRecording()
-        saveGeneralPreferences=nil; saveLegacyPreferences=nil
+        saveGeneralPreferences=nil
         transcription.popover.close(); cleanup.popover.close()
+        invalidateModelSetup(); modelCatalog=nil
         generation += 1; refreshTask?.cancel(); versionTask?.cancel(); loading=false
         NSApp.mainMenu=previousMenu; NSApp.setActivationPolicy(.prohibited)
         didClose?(); didClose=nil; saveConfig=nil

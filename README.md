@@ -1,18 +1,41 @@
 # LemonVox
 
-LemonVox is a small desktop dictation app backed by [Lemonade](https://lemonade-server.ai/). Press a shortcut, speak, and press it again to insert cleaned-up text into the app being used.
+LemonVox turns speech into text on macOS, Ubuntu and Windows using automatic
+speech recognition (ASR). Press a shortcut to record, then stop to transcribe
+your speech, clean up punctuation and filler words, and insert the text into
+the app you’re using.
 
-A small microphone indicator shows recording activity while the target app keeps focus. Lemonade transcribes the recording, then a configurable cleanup prompt improves punctuation and removes disfluencies while preserving meaning.
+If insertion fails, use **Copy Last Transcription** in the LemonVox menu to
+[recover your latest dictated text](docs/last-transcription.md).
 
-macOS comes first. Windows and Ubuntu follow, sharing the dictation pipeline and using platform-specific shortcuts and text insertion.
+## Inference server required
 
-## Start here
+Install and run [Lemonade](https://lemonade-server.ai/), then [connect it to LemonVox](docs/model-setup.md).
 
-- [Product specification](docs/spec.md): workflow, technical proposal, and milestones.
-- [Issues](https://github.com/itomek/lemonvox/issues): bug reports and planned work.
+## Install
 
-The local Mac prototype uses Swift/AppKit and a small C++ session core. It supports a fixed-text sample mode and a user-started microphone → local Lemonade transcription → cleanup → insertion path. [Build and test instructions](macos/PROTOTYPE.md) describe configuration, permissions, and remaining live checks.
+### macOS
 
-The Windows port is a native Win32 tray app built on the same C++ core, with a global Alt-twice trigger, a nonactivating indicator, Settings and a per-user installer. See [Windows build, usage and validation](windows/README.md).
+```sh
+brew install --cask itomek/lemonvox/lemonvox
+```
 
-Licensed under the [MIT License](LICENSE).
+[Setup](macos/README.md)
+
+### Ubuntu
+
+```sh
+sudo apt install lemonvox
+```
+
+[Repository and desktop setup](ubuntu/README.md)
+
+### Windows
+
+```powershell
+winget install --id LemonVox.LemonVox --exact --source winget
+```
+
+WinGet pending; [download and setup](windows/README.md).
+
+[Issues](https://github.com/itomek/lemonvox/issues) · [License](LICENSE)

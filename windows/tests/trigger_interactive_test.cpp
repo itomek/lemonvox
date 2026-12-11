@@ -138,6 +138,7 @@ bool scenario(GlobalTrigger &trigger, UINT blocked_vk) {
     const TriggerBinding cancel = cancellation(MOD_SHIFT);
     REQUIRE(trigger.apply_cancellation(std::optional<TriggerBinding>{cancel}, &error));
     REQUIRE(trigger.active_cancellation() && *trigger.active_cancellation() == cancel);
+    REQUIRE(trigger.input_generation() != 0);
     Sleep(200);
 
     // Idle ordinary Escape and a released modifier followed by Escape reach
@@ -175,7 +176,9 @@ bool scenario(GlobalTrigger &trigger, UINT blocked_vk) {
     REQUIRE(!in_menu_mode());
 
     // The hook never swallows ordinary typing.
+    const auto before_typing = trigger.input_generation();
     REQUIRE(typed_text_reaches_edit());
+    REQUIRE(trigger.input_generation() > before_typing);
     REQUIRE(settle_and_expect(2));
 
     // Alt+letter chords don't trigger.
@@ -208,10 +211,24 @@ bool scenario(GlobalTrigger &trigger, UINT blocked_vk) {
     f11.kind = TriggerKind::combination;
     f11.modifiers = MOD_CONTROL | MOD_ALT | MOD_SHIFT;
     f11.virtual_key = VK_F11;
+    // Rebinding while a modifier is held must not leave it logically stuck
+    // when its release happens in combination mode and we later switch back.
+    REQUIRE(send({{VK_LCONTROL, true}}));
+    Sleep(50);
     REQUIRE(trigger.apply(f11, &error));
+    REQUIRE(send({{VK_LCONTROL, false}}));
+    const auto before_combo = trigger.input_generation();
+    REQUIRE(before_combo != 0);
+    trigger.set_cancellation_armed(true);
+    REQUIRE(send({{VK_LSHIFT, true}, {VK_ESCAPE, true}, {VK_ESCAPE, false}, {VK_LSHIFT, false}}));
+    REQUIRE(settle_and_expect(3));
+    REQUIRE(g_canceled.load() == 2);
+    REQUIRE(trigger.apply_cancellation(std::nullopt, &error));
+    REQUIRE(trigger.input_generation() != 0);
     REQUIRE(combo(VK_F11));
     REQUIRE(wait_for(4));
     REQUIRE(settle_and_expect(4));
+    REQUIRE(trigger.input_generation() > before_combo);
     REQUIRE(double_alt());
     REQUIRE(settle_and_expect(4));
     REQUIRE(!in_menu_mode());
@@ -236,18 +253,35 @@ bool scenario(GlobalTrigger &trigger, UINT blocked_vk) {
 
     // Back to double tap: the hotkey is released and the hook works again.
     REQUIRE(trigger.apply(default_trigger(), &error));
-    REQUIRE(combo(VK_F11));
-    REQUIRE(settle_and_expect(5));
     REQUIRE(double_alt());
     REQUIRE(wait_for(6));
     REQUIRE(settle_and_expect(6));
+    REQUIRE(combo(VK_F11));
+    REQUIRE(settle_and_expect(6));
+
+    // Standalone right Ctrl taps fire once on release; chords keep typing normally.
+    TriggerBinding single;
+    single.kind = TriggerKind::single_tap;
+    single.tap_key = LV_KEY_CONTROL;
+    single.tap_side = LV_KEY_SIDE_RIGHT;
+    REQUIRE(trigger.apply(single, &error));
+    REQUIRE(send({{VK_RCONTROL, true}, {VK_RCONTROL, false}}));
+    REQUIRE(wait_for(7));
+    REQUIRE(settle_and_expect(7));
+    REQUIRE(send({{VK_LCONTROL, true}, {VK_LCONTROL, false}}));
+    REQUIRE(send({{VK_RCONTROL, true}, {'A', true}, {'A', false}, {VK_RCONTROL, false}}));
+    REQUIRE(settle_and_expect(7));
+    REQUIRE(send({{VK_RCONTROL, true}, {VK_RCONTROL, false}}));
+    REQUIRE(wait_for(8));
+    REQUIRE(settle_and_expect(8));
 
     // After shutdown nothing fires.
     trigger.shutdown();
+    REQUIRE(trigger.input_generation() == 0);
     REQUIRE(!trigger.active());
     REQUIRE(!trigger.active_cancellation());
     REQUIRE(double_alt());
-    REQUIRE(settle_and_expect(6));
+    REQUIRE(settle_and_expect(8));
     REQUIRE(!in_menu_mode());
     REQUIRE(!trigger.apply(default_trigger(), &error));
     REQUIRE(!g_wrong_thread.load());
@@ -480,7 +514,7 @@ int main() {
         driver.join();
         trigger.shutdown();
         executor.drain();
-        if (g_fired.load() != 6 || g_canceled.load() != 1) ok = false;
+        if (g_fired.load() != 8 || g_canceled.load() != 2) ok = false;
         executor.shutdown();
     }
 

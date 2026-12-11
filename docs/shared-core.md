@@ -10,13 +10,17 @@ toolkit or an authorization to change Mac behavior.
 | Workflow | Operation generations, start/stop sequencing, phase and error policy, stale-result rejection | UI dispatch and presentation |
 | Configuration and protocol | Immutable operation snapshot, endpoint/model policy, request/response mapping | Preference storage, URLSession byte delivery on Mac |
 | Capture | Requests start/stop/cancel and consumes owned WAV bytes | Permissions, AVFoundation/device selection, temporary storage and cleanup |
-| Target and insertion | Safe-insertion decision from supplied facts | Focus/secure-field inspection, clipboard, paste and copy fallback |
+| Target and insertion | Target policy or explicit current-focus paste mode | Optional focus/secure-field inspection, clipboard, paste and copy fallback |
 | Diagnostics | Fixed events, error categories and status codes | Log storage and user-visible error text |
 
 The current Mac shell remains Swift/AppKit. Windows is proposed to use C++/WinRT
 with WinUI 3 and Win32 adapters; Ubuntu is proposed to use C++ with GTK4,
-libadwaita and GLib/GIO portal adapters. Those are proposals until separate
-platform build proofs select bindings and dependency versions.
+libadwaita and GLib/GIO adapters. The Ubuntu implementation now lives in
+[`ubuntu/`](../ubuntu/README.md), with libsoup3 transport, GStreamer capture and
+a GNOME Shell integration for the tested Ubuntu 24.04 GNOME 46 Wayland
+session. Its GNOME extension delivers a normal Ctrl+V at current focus without
+field discovery (issues #77/#78). See the platform validation evidence before
+claiming later desktop support.
 
 ## Adapter contract
 
@@ -39,12 +43,22 @@ request/result values, workflow callbacks, and content-free diagnostics.
   receives a moved `TransportRequest`; capture and transport results move owned
   bytes into their completion. The capture adapter owns and removes any native
   temporary-audio storage on success, failure, cancellation, and shutdown.
-- At operation start, the core asks `InsertionAdapter` to `capture_original`.
+- In the default target-inspection mode, the core asks `InsertionAdapter` to `capture_original` at operation start.
   The adapter owns that opaque `TargetToken`; at completion it inspects the
   current target against the supplied original token and returns only safe
   facts. The core cannot dereference tokens. `cancel()` and `shutdown()`
   invalidate adapter token storage, so a late completion cannot revive a
   previous target.
+- `PreferencesSnapshot.paste_at_current_focus` (C bridge
+  `LVWorkflowConfig.paste_at_current_focus`) opts into ordinary paste without
+  capturing or inspecting a field. It defaults to false, preserving existing
+  Windows and Ubuntu core behavior. macOS always enables it and ignores the
+  retired `currentField` preference. The core skips `capture_original` and
+  `inspect`, then calls `insert` once with token zero; zero explicitly means
+  current keyboard focus for this mode, never an Accessibility target. The
+  native adapter must resolve focus at dispatch, preserve focus, send no Enter,
+  and check cancellation while waiting for modifiers. Normal operation IDs,
+  stale-result rejection, and dispatch-failure Copy fallback still apply.
 - The native shell captures one `PreferencesSnapshot` at operation start.
   Settings edits apply to a later operation, which preserves the existing
   Settings-during-recording behavior until issue #6 changes it explicitly.
@@ -59,7 +73,7 @@ request/result values, workflow callbacks, and content-free diagnostics.
 - `WorkflowOutcome` distinguishes an inserted result from copy fallback without
   carrying text. `accessibility_unavailable` means target capture or inspection
   could not run; `paste_unavailable` is reserved for a failed native paste
-  dispatch after a target was available. The native shell owns the resulting
+  dispatch (including current-focus mode without a target). The native shell owns the resulting
   message and pending-text lifecycle.
 - `DiagnosticEntry` carries only a fixed event, error category, and HTTP status.
   Audio, transcripts, prompts, URLs, credentials, and provider responses remain
@@ -70,7 +84,7 @@ request/result values, workflow callbacks, and content-free diagnostics.
   paste-dispatched presentation; no terminal path also emits `transport_failed`.
 
 Mac keeps URLSession as the first `ByteTransport` implementation, including its
-loopback, no-redirect, proxy, cookie and credential-storage restrictions, plus
+no-redirect, proxy, cookie and credential-storage restrictions, plus
 the current 60-second request and 120-second resource timeouts. This contract
 neither selects a shared HTTP library nor changes that policy. This slice adds
 no shared HTTP dependency. URLSession remains responsible for byte delivery,
@@ -88,7 +102,7 @@ safe error categories. It never implements HTTP or parses URLs.
 Native shells normalize an endpoint with their URL API and supply a canonical
 base URL plus `LVEndpointFacts`. The protocol verifies those facts and appends
 only its fixed paths. Mac uses `URLComponents`; another native shell must
-provide equivalent canonical URL and loopback/scheme/userinfo/query/fragment/
+provide equivalent canonical URL and scheme/userinfo/query/fragment/
 `v1` facts before it can use the core.
 
 `LVProtocolSlice` inputs are borrowed only for each synchronous C call; a null
@@ -138,6 +152,22 @@ The vendored yyjson source is 756,745 bytes across `yyjson.c`, `yyjson.h`, and
 its MIT license; runtime artifact size is the relevant shipping measure.
 
 ## Swift ABI boundary
+
+### Model setup policy
+
+`Protocol` and its `lv_protocol_*` C bridge share catalog parsing, model-purpose
+eligibility, installed/loaded state, management-version checks, download request
+construction, job progress and cancellation request mapping. Catalog discovery
+includes uninstalled entries; ordinary workflow validation continues to require
+installed inference models. The setup request builder additionally requires
+explicit consent and a compatible catalog entry. No model ID is used as a shell
+command or interpolated into a URL path.
+
+Native adapters own HTTP delivery and polling, consent presentation, settings
+drafts and stale-result suppression. An installation response alone never proves
+the selected model is ready: the adapter refreshes and validates inventory before
+updating the corresponding draft selection. See [model setup](model-setup.md)
+for the separately verified server-management version and request contract.
 
 [`core/session.h`](../core/session.h) is the narrow C-compatible bridge used by
 Swift. Its ABI version is explicit and its C++ declarations assert standard
