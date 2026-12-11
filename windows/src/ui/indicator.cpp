@@ -213,20 +213,20 @@ Layout IndicatorWindow::Impl::compute_layout(float k) const {
     out.label = indicator_status_text(state);
     const auto ids = indicator_buttons(state);
     if (!is_message(state.mode)) {
-        const float width = (out.label.empty() ? 128 : 240) * k, height = 44 * k;
+        const float width = (out.label.empty() ? 120 : 240) * k, height = 32 * k;
         out.width = static_cast<int>(std::ceil(width));
         out.height = static_cast<int>(std::ceil(height));
         for (const IndicatorButton id : ids) {
-            const RectF rect = id == IndicatorButton::stop ? RectF(width - 38 * k, 6 * k, 32 * k, 32 * k)
-                                                           : RectF(6 * k, 6 * k, 32 * k, 32 * k);
+            const RectF rect = id == IndicatorButton::stop ? RectF(width - 28 * k, 4 * k, 24 * k, 24 * k)
+                                                           : RectF(4 * k, 4 * k, 24 * k, 24 * k);
             out.buttons.push_back({id, rect, indicator_button_label(id, state), false});
         }
         if (state.mode == IndicatorMode::preparing || state.mode == IndicatorMode::recording) {
-            out.meter = RectF((width - 46 * k) / 2, 8 * k, 46 * k, 28 * k);
+            out.meter = RectF((width - 39 * k) / 2, 6 * k, 39 * k, 20 * k);
         } else if (is_processing(state.mode)) {
-            out.spinner = RectF(width / 2 - 10 * k, 12 * k, 20 * k, 20 * k);
+            out.spinner = RectF(width / 2 - 8 * k, 8 * k, 16 * k, 16 * k);
         } else {
-            out.mark = RectF(out.label.empty() ? width / 2 - 10 * k : 14 * k, 12 * k, 20 * k, 20 * k);
+            out.mark = RectF(out.label.empty() ? width / 2 - 10 * k : 14 * k, 6 * k, 20 * k, 20 * k);
             out.text = RectF(44 * k, 0, width - 58 * k, height);
         }
         return out;
@@ -338,19 +338,19 @@ void IndicatorWindow::Impl::paint(Gdiplus::Graphics &g) const {
         const double level = std::clamp(state.level, 0.0, 1.0);
         for (int index = 0; index < 7; ++index) {
             const double amplitude = level * (0.45 + 0.55 * std::fabs(std::sin(index * 0.8 + tick)));
-            const float bar_height = (12.0f + 16.0f * static_cast<float>(amplitude)) * k;
+            const float bar_height = (8.0f + 12.0f * static_cast<float>(amplitude)) * k;
             Gdiplus::GraphicsPath path;
             add_round_rect(path,
-                           Gdiplus::RectF(layout.meter.X + index * 7.0f * k,
-                                          layout.meter.Y + (layout.meter.Height - bar_height) / 2, 4 * k, bar_height),
-                           2 * k);
+                           Gdiplus::RectF(layout.meter.X + index * 6.0f * k,
+                                          layout.meter.Y + (layout.meter.Height - bar_height) / 2, 3 * k, bar_height),
+                           1.5f * k);
             g.FillPath(&brush, &path);
         }
     }
     if (layout.spinner.Width > 0) {
         const float cx = layout.spinner.X + layout.spinner.Width / 2;
         const float cy = layout.spinner.Y + layout.spinner.Height / 2;
-        const float radius = 7 * k, dot = 1.8f * k;
+        const float radius = 6 * k, dot = 1.5f * k;
         const int head = static_cast<int>(tick) % 8;
         for (int index = 0; index < 8; ++index) {
             const int age = (head - index + 8) % 8;
