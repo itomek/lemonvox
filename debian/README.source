@@ -4,7 +4,7 @@ Maintainer correspondence uses the owner-confirmed public address
 84wholes_nozzle@icloud.com. The alias must remain reachable for review and
 ongoing package bug reports.
 
-The source version identifies upstream commit 3169048. The source archive is
+The source version identifies upstream tag ubuntu-v0.2.6 (f1b3518). The source archive is
 made with git archive from that exact upstream revision; debian/ is a separate
 packaging layer. No release tag or upstream release is created by packaging.
 
