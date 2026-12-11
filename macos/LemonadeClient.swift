@@ -131,7 +131,7 @@ struct DictationConfig: Codable {
         asrModel = try c.decode(String.self, forKey: .asrModel)
         cleanupModel = try c.decode(String.self, forKey: .cleanupModel)
         let savedPrompt = try c.decode(String.self, forKey: .cleanupPrompt)
-        cleanupPrompt = (savedPrompt == Self.legacyDefaultPrompt || savedPrompt == String(cString: lv_cleanup_previous_default_prompt())) ? Self.defaultPrompt : savedPrompt
+        cleanupPrompt = (savedPrompt == Self.legacyDefaultPrompt || savedPrompt == String(cString: lv_cleanup_previous_default_prompt()) || savedPrompt == String(cString: lv_cleanup_number_formatting_prompt())) ? Self.defaultPrompt : savedPrompt
         // Existing endpoints have no declared vendor capability. Never guess from a hostname.
         cleanupBackend = try c.decodeIfPresent(CleanupBackend.self, forKey: .cleanupBackend) ?? .generic
         cleanupThinking = try c.decodeIfPresent(CleanupThinking.self, forKey: .cleanupThinking) ?? .disabled

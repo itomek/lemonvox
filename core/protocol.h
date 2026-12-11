@@ -50,6 +50,7 @@ typedef enum { LV_CLEANUP_THINKING_DISABLED = 0, LV_CLEANUP_THINKING_SERVER_DEFA
 
 /* Static storage; native defaults use the same preservation requirements. */
 const char *lv_cleanup_previous_default_prompt(void);
+const char *lv_cleanup_number_formatting_prompt(void);
 const char *lv_cleanup_default_prompt(void);
 
 typedef struct LVProtocolConfig {

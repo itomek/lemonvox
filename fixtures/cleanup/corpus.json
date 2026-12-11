@@ -100,5 +100,60 @@
     "transcript": "I packed 4 boxes for order bee dash zero eight two",
     "expected": "I packed four boxes for order B-082",
     "required_verbatim": "B-082"
+  },
+  {
+    "id": "corrected_object",
+    "transcript": "We have to build a table that has four legs. No, I'm sorry. I mean a chair. And I want it done by Monday.",
+    "expected": "We have to build a chair that has four legs, and I want it done by Monday."
+  },
+  {
+    "id": "short_replacement",
+    "transcript": "it's under the table, i mean chair",
+    "expected": "It's under the chair."
+  },
+  {
+    "id": "corrected_project",
+    "transcript": "Move project Omega to production, no I mean project Alpha.",
+    "expected": "Move project Alpha to production."
+  },
+  {
+    "id": "correction_with_id",
+    "transcript": "Please assign ticket C-053 to Maya, sorry, to Nina, before Friday.",
+    "expected": "Please assign ticket C-053 to Nina before Friday.",
+    "required_verbatim": "C-053"
+  },
+  {
+    "id": "clarification",
+    "transcript": "By chair I mean the person leading the meeting."
+  },
+  {
+    "id": "delayed_project_correction",
+    "transcript": "Send the cotton sample to the blue room. No, sorry, actually the linen sample.",
+    "expected": "Send the linen sample to the blue room."
+  },
+  {
+    "id": "delayed_date_correction",
+    "transcript": "Move the Cedar project to review on Tuesday. Sorry, actually on Thursday.",
+    "expected": "Move the Cedar project to review on Thursday."
+  },
+  {
+    "id": "additional_recipient",
+    "transcript": "Can you send Maya the notes from the build review after lunch? Sorry, copy Nina.",
+    "expected": "Can you send Maya the notes from the build review after lunch and copy Nina?"
+  },
+  {
+    "id": "withdrawn_instruction",
+    "transcript": "Go ahead and merge it once the build passes. Actually, hold off on merging it. I want to try it locally first.",
+    "expected": "Hold off on merging it. I want to try it locally first."
+  },
+  {
+    "id": "ambiguous_weekday",
+    "transcript": "Let's move the review from Tuesday to Thursday. Sorry, Wednesday.",
+    "expected": "Let's move the review from Tuesday to Thursday. Sorry, Wednesday."
+  },
+  {
+    "id": "restarted_clause",
+    "transcript": "I enter the address and then it sends me, or rather it shows me the route.",
+    "expected": "I enter the address and it shows me the route."
   }
 ]
