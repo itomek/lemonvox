@@ -67,6 +67,9 @@ constexpr Spec kSpecs[kControlCount] = {
     {L"", Kind::combo},
     {L"&Custom shortcut", Kind::label},
     {L"", Kind::recorder},
+    {L"Cancel &dictation", Kind::label},
+    {L"", Kind::recorder},
+    {L"Clear", Kind::button},
     {L"&Microphone", Kind::label},
     {L"", Kind::combo},
     {L"Microphone pri&vacy settings\u2026", Kind::button},
@@ -174,6 +177,7 @@ public:
         create_controls();
         update_font();
         populate(current);
+        set_shortcuts_editable(shortcuts_editable_);
         set_server_health(server_health_);
         apply_theme();
         apply_layout(true, nullptr);
@@ -205,7 +209,8 @@ public:
         if (message->hwnd != hwnd_ && !IsChild(hwnd_, message->hwnd)) return false;
         // While recording, keys go straight to the recorder untranslated so
         // Alt+letter cannot trigger a mnemonic and Enter/Esc stay recordable.
-        if (recording_ && message->hwnd == control(SettingsControl::recorder_edit)
+        if (recording_ && (message->hwnd == control(SettingsControl::recorder_edit)
+                || message->hwnd == control(SettingsControl::cancellation_recorder_edit))
             && message->message >= WM_KEYFIRST && message->message <= WM_KEYLAST && !is_plain_tab(*message)) {
             DispatchMessageW(message);
             return true;
@@ -277,12 +282,16 @@ private:
         }
         SetWindowSubclass(control(SettingsControl::recorder_edit), &Impl::recorder_proc, kSubclassId,
             reinterpret_cast<DWORD_PTR>(this));
+        SetWindowSubclass(control(SettingsControl::cancellation_recorder_edit), &Impl::recorder_proc, kSubclassId,
+            reinterpret_cast<DWORD_PTR>(this));
         SetWindowSubclass(control(SettingsControl::prompt_edit), &Impl::prompt_proc, kSubclassId,
             reinterpret_cast<DWORD_PTR>(this));
         SendMessageW(control(SettingsControl::endpoint_edit), EM_SETCUEBANNER, FALSE,
             reinterpret_cast<LPARAM>(L"http://127.0.0.1:13305/v1"));
         SendMessageW(control(SettingsControl::recorder_edit), EM_SETCUEBANNER, FALSE,
             reinterpret_cast<LPARAM>(L"Focus here, then press keys"));
+        SendMessageW(control(SettingsControl::cancellation_recorder_edit), EM_SETCUEBANNER, FALSE,
+            reinterpret_cast<LPARAM>(L"Hold Alt, Ctrl, or Shift, then press Esc"));
         for (const auto combo : {SettingsControl::asr_combo, SettingsControl::cleanup_combo}) {
             SendMessageW(control(combo), CB_SETCUEBANNER, 0, reinterpret_cast<LPARAM>(L"Choose a model"));
         }
@@ -317,6 +326,9 @@ private:
         services->SetHwndPropStr(control(SettingsControl::recorder_edit), static_cast<DWORD>(OBJID_CLIENT),
             CHILDID_SELF, kDescriptionProperty,
             L"While focused, press the shortcut to record it. Esc cancels.");
+        services->SetHwndPropStr(control(SettingsControl::cancellation_recorder_edit), static_cast<DWORD>(OBJID_CLIENT),
+            CHILDID_SELF, kDescriptionProperty,
+            L"While focused, hold Alt, Ctrl, or Shift and press Esc. Bare Esc cancels recording.");
         acc_services_ = services;
     }
 
@@ -327,7 +339,7 @@ private:
         acc_services_->ClearHwndProps(control(SettingsControl::status), static_cast<DWORD>(OBJID_CLIENT),
             CHILDID_SELF, &live, 1);
         for (const auto which : {SettingsControl::endpoint_edit, SettingsControl::cleanup_combo,
-                 SettingsControl::recorder_edit}) {
+                 SettingsControl::recorder_edit, SettingsControl::cancellation_recorder_edit}) {
             acc_services_->ClearHwndProps(control(which), static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
                 &description, 1);
         }
@@ -347,6 +359,11 @@ private:
             (current.cleanup_thinking == LV_CLEANUP_THINKING_SERVER_DEFAULT ? 2 : 1) : 0;
         SendMessageW(control(SettingsControl::execution_combo), CB_SETCURSEL, execution, 0);
         rebuild_trigger();
+        cancellation_.reset();
+        if (current.cancellation && settings::cancellation_round_trips(*current.cancellation)) {
+            cancellation_ = current.cancellation;
+        }
+        update_cancellation_text();
         rebuild_devices(current.capture_device_id);
         populating_ = false;
     }
@@ -389,6 +406,11 @@ private:
     void update_recorder_text() {
         const std::wstring text = trigger_.kind == TriggerKind::combination ? describe_trigger(trigger_) : L"";
         SetWindowTextW(control(SettingsControl::recorder_edit), text.c_str());
+    }
+
+    void update_cancellation_text() {
+        const std::wstring text = cancellation_ ? describe_trigger(*cancellation_) : L"Not set";
+        SetWindowTextW(control(SettingsControl::cancellation_recorder_edit), text.c_str());
     }
 
     void set_status(StatusText status) {
@@ -492,39 +514,73 @@ private:
         if (services_.set_trigger_suspended) services_.set_trigger_suspended(suspended);
     }
 
-    void begin_recording() {
-        if (recording_) return;
+    enum class RecordingTarget { none, trigger, cancellation };
+
+    HWND recorder_control(RecordingTarget target) const {
+        return control(target == RecordingTarget::cancellation
+            ? SettingsControl::cancellation_recorder_edit : SettingsControl::recorder_edit);
+    }
+
+    void begin_recording(RecordingTarget target) {
+        if (recording_ || !shortcuts_editable_) return;
         recording_ = true;
+        recording_target_ = target;
         set_suspended(true);
-        SetWindowTextW(control(SettingsControl::recorder_edit), settings::kRecorderPrompt);
+        SetWindowTextW(recorder_control(target), settings::kRecorderPrompt);
     }
 
     void end_recording() {
         if (!recording_) return;
         recording_ = false;
+        recording_target_ = RecordingTarget::none;
         set_suspended(false);
         update_recorder_text();
+        update_cancellation_text();
     }
 
-    void on_recorder_key(std::uint32_t virtual_key) {
-        const RecordStep step = settings::record_key(virtual_key, held_modifiers());
+public:
+    void set_shortcuts_editable(bool editable) {
+        if (shortcuts_editable_ == editable && !hwnd_) return;
+        const bool recorder_focused = hwnd_ && (GetFocus() == control(SettingsControl::recorder_edit)
+            || GetFocus() == control(SettingsControl::cancellation_recorder_edit));
+        shortcuts_editable_ = editable;
+        if (!editable) end_recording();
+        if (!hwnd_) return;
+        for (const auto control_id : {SettingsControl::shortcut_combo, SettingsControl::recorder_edit,
+                 SettingsControl::cancellation_recorder_edit, SettingsControl::cancellation_clear_button}) {
+            EnableWindow(control(control_id), editable ? TRUE : FALSE);
+        }
+        if (!editable && recorder_focused) SetFocus(control(SettingsControl::endpoint_edit));
+    }
+
+private:
+    void on_recorder_key(RecordingTarget target, std::uint32_t virtual_key) {
+        const RecordStep step = target == RecordingTarget::cancellation
+            ? settings::record_cancellation_key(virtual_key, held_modifiers())
+            : settings::record_key(virtual_key, held_modifiers());
+        const HWND recorder = recorder_control(target);
         switch (step.outcome) {
         case RecordStep::Outcome::pending:
-            SetWindowTextW(control(SettingsControl::recorder_edit), step.display.c_str());
+            SetWindowTextW(recorder, step.display.c_str());
             break;
         case RecordStep::Outcome::rejected:
-            SetWindowTextW(control(SettingsControl::recorder_edit), settings::kRecorderPrompt);
+            SetWindowTextW(recorder, settings::kRecorderPrompt);
             set_status({step.display, true});
             break;
         case RecordStep::Outcome::canceled:
-            SetFocus(control(SettingsControl::shortcut_combo));
+            SetFocus(target == RecordingTarget::cancellation
+                ? control(SettingsControl::cancellation_clear_button) : control(SettingsControl::shortcut_combo));
             break;
         case RecordStep::Outcome::captured:
-            trigger_ = step.binding;
+            if (target == RecordingTarget::cancellation) cancellation_ = step.binding;
+            else trigger_ = step.binding;
             recording_ = false;
+            recording_target_ = RecordingTarget::none;
             set_suspended(false);
             rebuild_trigger();
-            SetFocus(control(SettingsControl::shortcut_combo));
+            update_cancellation_text();
+            SetFocus(target == RecordingTarget::cancellation
+                ? control(SettingsControl::cancellation_clear_button) : control(SettingsControl::shortcut_combo));
             save();
             break;
         }
@@ -567,12 +623,23 @@ private:
         if (execution != 0) preferences.cleanup_thinking = execution == 2 ? LV_CLEANUP_THINKING_SERVER_DEFAULT : LV_CLEANUP_THINKING_DISABLED;
         preferences.capture_device_id = selected_device();
         preferences.trigger = trigger_;
-        bool trigger_changed = preferences.trigger != original_->trigger;
+        preferences.cancellation = cancellation_;
+        bool shortcuts_changed = preferences.trigger != original_->trigger || preferences.cancellation != original_->cancellation;
         std::wstring trigger_error;
-        if (trigger_changed && services_.apply_trigger && !services_.apply_trigger(preferences.trigger, &trigger_error)) {
-            if (trigger_error.empty()) trigger_error = L"Shortcut unavailable. Choose another shortcut.";
-            preferences.trigger = original_->trigger;
-            trigger_changed = false;
+        if (shortcuts_changed) {
+            if (!shortcuts_editable_) {
+                trigger_error = L"Finish or cancel the current dictation before changing shortcuts.";
+            } else if (preferences.cancellation && preferences.trigger == *preferences.cancellation) {
+                trigger_error = L"Use a different shortcut to cancel dictation.";
+            } else if (services_.apply_shortcuts && !services_.apply_shortcuts(preferences.trigger, preferences.cancellation, &trigger_error)
+                && trigger_error.empty()) {
+                trigger_error = L"Shortcut unavailable. Choose another shortcut.";
+            }
+            if (!trigger_error.empty()) {
+                preferences.trigger = original_->trigger;
+                preferences.cancellation = original_->cancellation;
+                shortcuts_changed = false;
+            }
         }
         SetWindowTextW(control(SettingsControl::shortcut_error), trigger_error.c_str());
         apply_layout(false, nullptr);
@@ -580,11 +647,11 @@ private:
         const bool changed = preferences.endpoint != old.endpoint || preferences.asr_model != old.asr_model
             || preferences.cleanup_model != old.cleanup_model || preferences.cleanup_prompt != old.cleanup_prompt
             || preferences.cleanup_backend != old.cleanup_backend || preferences.cleanup_thinking != old.cleanup_thinking
-            || preferences.trigger != old.trigger || preferences.capture_device_id != old.capture_device_id;
+            || shortcuts_changed || preferences.capture_device_id != old.capture_device_id;
         if (!changed) return;
         if (services_.save && !services_.save(preferences)) {
             std::wstring rollback_error;
-            if (trigger_changed && services_.apply_trigger && !services_.apply_trigger(old.trigger, &rollback_error)) {
+            if (shortcuts_changed && services_.apply_shortcuts && !services_.apply_shortcuts(old.trigger, old.cancellation, &rollback_error)) {
                 SetWindowTextW(control(SettingsControl::shortcut_error), L"Could not restore the shortcut. Re-select the saved shortcut or restart LemonVox.");
             }
             set_status({L"Changes could not be saved. Check access to Windows user settings and try again. Previous settings are retained.", true});
@@ -785,6 +852,13 @@ private:
             on_shortcut_command(code);
             if (code == CBN_SELCHANGE && !recording_) save();
             break;
+        case SettingsControl::cancellation_clear_button:
+            if (code == BN_CLICKED && shortcuts_editable_) {
+                cancellation_.reset();
+                update_cancellation_text();
+                save();
+            }
+            break;
         default:
             break;
         }
@@ -823,12 +897,14 @@ private:
                 // Returning to the recorder would silently re-arm recording.
                 if (saved_focus_ == control(SettingsControl::recorder_edit)) {
                     saved_focus_ = control(SettingsControl::shortcut_combo);
+                } else if (saved_focus_ == control(SettingsControl::cancellation_recorder_edit)) {
+                    saved_focus_ = control(SettingsControl::cancellation_clear_button);
                 }
                 if (saved_focus_ && IsWindow(saved_focus_)) SetFocus(saved_focus_);
             }
             return 0;
         case kFocusRecorderMessage:
-            SetFocus(control(SettingsControl::recorder_edit));
+            if (shortcuts_editable_) SetFocus(control(SettingsControl::recorder_edit));
             return 0;
         case WM_DPICHANGED:
             dpi_ = HIWORD(wparam);
@@ -850,6 +926,7 @@ private:
             break;
         case WM_DESTROY:
             recording_ = false;
+            recording_target_ = RecordingTarget::none;
             set_suspended(false);
             clear_accessibility();
             break;
@@ -879,6 +956,8 @@ private:
     static LRESULT CALLBACK recorder_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR,
         DWORD_PTR data) {
         auto *self = reinterpret_cast<Impl *>(data);
+        const RecordingTarget target = hwnd == self->control(SettingsControl::cancellation_recorder_edit)
+            ? RecordingTarget::cancellation : RecordingTarget::trigger;
         switch (message) {
         case WM_GETDLGCODE: {
             const auto *pending = reinterpret_cast<const MSG *>(lparam);
@@ -888,7 +967,7 @@ private:
         }
         case WM_SETFOCUS: {
             const LRESULT result = DefSubclassProc(hwnd, message, wparam, lparam);
-            self->begin_recording();
+            self->begin_recording(target);
             HideCaret(hwnd);
             return result;
         }
@@ -897,14 +976,14 @@ private:
             self->save();
             break;
         case WM_KEYDOWN: case WM_SYSKEYDOWN:
-            if (self->recording_) {
-                self->on_recorder_key(static_cast<std::uint32_t>(wparam));
+            if (self->recording_ && self->recording_target_ == target) {
+                self->on_recorder_key(target, static_cast<std::uint32_t>(wparam));
                 return 0;
             }
             break;
         case WM_KEYUP: case WM_SYSKEYUP: case WM_CHAR: case WM_SYSCHAR: case WM_DEADCHAR: case WM_SYSDEADCHAR:
         case WM_IME_STARTCOMPOSITION: case WM_IME_COMPOSITION: case WM_IME_ENDCOMPOSITION: case WM_IME_CHAR:
-            if (self->recording_) return 0;
+            if (self->recording_ && self->recording_target_ == target) return 0;
             break;
         case WM_CONTEXTMENU: case WM_PASTE: case WM_CUT: case WM_CLEAR:
             return 0;
@@ -954,8 +1033,11 @@ private:
     DeviceChoices device_choices_;
     TriggerChoices trigger_choices_;
     TriggerBinding trigger_;
+    std::optional<TriggerBinding> cancellation_;
     bool recording_ = false;
+    RecordingTarget recording_target_ = RecordingTarget::none;
     bool suspended_ = false;
+    bool shortcuts_editable_ = true;
     bool populating_ = false;
     bool advanced_ = false;
     std::uint64_t generation_ = 0;
@@ -982,6 +1064,7 @@ void SettingsWindow::close() { impl_->destroy(); }
 bool SettingsWindow::is_open() const { return impl_->hwnd() != nullptr; }
 HWND SettingsWindow::hwnd() const { return impl_->hwnd(); }
 bool SettingsWindow::pre_translate(MSG *message) { return impl_->pre_translate(message); }
+void SettingsWindow::set_shortcuts_editable(bool editable) { impl_->set_shortcuts_editable(editable); }
 bool SettingsWindow::dark_mode_active() const { return impl_->dark(); }
 void SettingsWindow::set_server_health(LVServerHealthStatus status) { impl_->set_server_health(status); }
 

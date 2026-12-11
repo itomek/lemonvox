@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -56,9 +57,9 @@ struct SettingsServices {
     std::function<void()> cancel_install;
     // Capture devices, excluding the system default (the window adds it).
     std::function<std::vector<SettingsDevice>()> list_devices;
-    // Called before persistence when the shortcut changed. Returning false
-    // keeps the previous binding active; unrelated valid settings still save.
-    std::function<bool(const TriggerBinding &, std::wstring *error)> apply_trigger;
+    // Apply the shortcut pair before persistence. Other valid settings still save on failure.
+    std::function<bool(const TriggerBinding &, const std::optional<TriggerBinding> &, std::wstring *error)>
+        apply_shortcuts;
     // true while the shortcut recorder has focus, so the global trigger does not
     // fire (and registered hotkeys do not swallow keys) during recording.
     std::function<void(bool suspended)> set_trigger_suspended;
@@ -94,6 +95,9 @@ enum class SettingsControl : int {
     shortcut_combo,
     recorder_label,
     recorder_edit,
+    cancellation_label,
+    cancellation_recorder_edit,
+    cancellation_clear_button,
     microphone_label,
     microphone_combo,
     privacy_button,
@@ -127,6 +131,9 @@ public:
     // returns true when the message was consumed (dialog keyboard navigation,
     // Esc closes, mnemonics).
     bool pre_translate(MSG *message);
+    // Enables shortcut editors only while no dictation session is active. If a
+    // recorder was focused, it is ended before the cancellation binding arms.
+    void set_shortcuts_editable(bool editable);
     // Whether the dark palette is in use (system dark mode, not high contrast).
     bool dark_mode_active() const;
     // Snapshot supplied by the application-owned background monitor, even while closed.
