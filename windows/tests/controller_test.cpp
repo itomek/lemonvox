@@ -212,12 +212,16 @@ void invalid_configuration_fails_synchronously_with_settings_action() {
     assert(h.transport.paths.empty());
 }
 
-void unreachable_server_reports_lemonade_unavailable() {
+void recording_starts_before_checking_server_availability() {
     Harness h;
     h.transport.network_down = true;
     h.controller.toggle();
+    h.wait_for_phase(WorkflowPhase::recording);
+    assert(!h.failed && h.transport.paths.empty());
+    h.controller.toggle();
     pump_until(h.failed);
     assert(h.failed && h.failure.text.find(L"Server unavailable") == 0);
+    assert(h.capture.stops == 1 && h.transport.paths.size() == 1);
 }
 
 void request_timeout_does_not_claim_server_is_unavailable() {
@@ -297,7 +301,7 @@ int main() {
     stop_button_finishes_once();
     failed_dispatch_offers_copy();
     invalid_configuration_fails_synchronously_with_settings_action();
-    unreachable_server_reports_lemonade_unavailable();
+    recording_starts_before_checking_server_availability();
     request_timeout_does_not_claim_server_is_unavailable();
     microphone_denial_maps_to_privacy_action();
     changed_original_does_not_block_completion_focus();

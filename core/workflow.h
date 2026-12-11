@@ -88,10 +88,9 @@ private:
     enum class Step : std::uint8_t {
         none,
         original_target,
-        first_models,
         capture_start,
         capture_stop,
-        second_models,
+        models,
         transcription,
         cleanup,
         inspect_target,
@@ -102,7 +101,7 @@ private:
     bool consume(OperationId operation, std::uint64_t step, Step expected);
     std::uint64_t begin_step(Step step);
     void request_original_target(OperationId operation);
-    void request_models(OperationId operation, Step gate);
+    void request_models(OperationId operation);
     void request_capture_start(OperationId operation);
     void request_capture_stop(OperationId operation);
     void request_transcription(OperationId operation);

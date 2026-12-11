@@ -75,7 +75,7 @@ OperationId WorkflowCore::start(WorkflowConfig config) {
     active_operation_ = operation;
     set_phase(operation, WorkflowPhase::preparing);
     if (active_operation_ != operation || shutting_down_) return operation;
-    if (config_.preferences.paste_at_current_focus) request_models(operation, Step::first_models);
+    if (config_.preferences.paste_at_current_focus) request_capture_start(operation);
     else request_original_target(operation);
     return operation;
 }
@@ -166,15 +166,11 @@ void WorkflowCore::request_original_target(OperationId operation) {
                     ? WorkflowFallbackReason::target_changed
                     : WorkflowFallbackReason::target_unavailable;
         }
-        request_models(completed, Step::first_models);
+        request_capture_start(completed);
     });
 }
 
-void WorkflowCore::request_models(OperationId operation, Step gate) {
-    if (Protocol::validate_config(protocol_config_) != LV_PROTOCOL_OK) {
-        fail_protocol(operation, LV_PROTOCOL_CONFIGURATION, 0);
-        return;
-    }
+void WorkflowCore::request_models(OperationId operation) {
     TransportRequest request;
     const auto status = Protocol::make_models_request(protocol_config_, request);
     if (status != LV_PROTOCOL_OK) {
@@ -182,9 +178,9 @@ void WorkflowCore::request_models(OperationId operation, Step gate) {
         return;
     }
 
-    const auto step = begin_step(gate);
-    transport_.send(operation, std::move(request), [this, step, gate](OperationId completed, TransportResponse response) {
-        if (!consume(completed, step, gate)) return;
+    const auto step = begin_step(Step::models);
+    transport_.send(operation, std::move(request), [this, step](OperationId completed, TransportResponse response) {
+        if (!consume(completed, step, Step::models)) return;
         if (response.error == AdapterError::canceled) {
             finish_canceled(completed, true);
             return;
@@ -203,8 +199,7 @@ void WorkflowCore::request_models(OperationId operation, Step gate) {
             fail_protocol(completed, models, response.status);
             return;
         }
-        if (gate == Step::first_models) request_capture_start(completed);
-        else request_transcription(completed);
+        request_transcription(completed);
     });
 }
 
@@ -243,7 +238,7 @@ void WorkflowCore::request_capture_stop(OperationId operation) {
         }
         audio_ = std::move(result.bytes);
         diagnostics_.record({DiagnosticEvent::transcription_started, AdapterError::none, 0});
-        request_models(completed, Step::second_models);
+        request_models(completed);
     });
 }
 

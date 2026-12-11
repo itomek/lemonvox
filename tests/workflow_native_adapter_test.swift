@@ -91,6 +91,7 @@ import Foundation
         let operation = bridge.start(validConfig())
         precondition(operation != 0)
         await waitUntil { capture.isRecording }
+        precondition(transport.requests.isEmpty, "Capture must start before contacting Lemonade")
         precondition(bridge.stop(boundary: "LemonVox-fixture"))
         precondition(!bridge.stop(boundary: "LemonVox-fixture"), "Stop may finish capture only once")
         await waitUntil { paste.active }
@@ -105,7 +106,7 @@ import Foundation
         } else {
             await waitUntil { outcomes.count == 1 }
             precondition(failures.isEmpty && clipboard.text == "Synthetic transcript.")
-            precondition(capture.starts == 1 && transport.requests.count == 4)
+            precondition(capture.starts == 1 && transport.requests.count == 3)
             let cleanup = transport.requests.first { $0.url?.path.hasSuffix("/chat/completions") == true }!
             let cleanupBody = try! JSONSerialization.jsonObject(with:cleanup.httpBody!) as! [String:Any]
             precondition(cleanupBody["enable_thinking"] as? Bool == false)

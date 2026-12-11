@@ -184,8 +184,7 @@ final class OverlayView: NSView {
         case .processing:
             switch progressLabel.uppercased() {
             case "TRANSCRIBING": statusLabel.stringValue = "Transcribing…"
-            case "CHECKING LOCAL MODELS": statusLabel.stringValue = "Checking models…"
-            case "WAITING FOR MICROPHONE": statusLabel.stringValue = "Allow microphone…"
+            case "STARTING MICROPHONE": statusLabel.stringValue = "Starting microphone…"
             case "CLEANING UP": statusLabel.stringValue = "Cleaning up…"
             default: statusLabel.stringValue = isSample ? "Sample cleanup…" : "Processing…"
             }
