@@ -29,8 +29,10 @@ accepted pairs, conflicts in either binding, preservation of working delivery,
 enabled older-interface simulation, disabled-extension refusal and re-enable recovery. Application persistence and
 older-extension behavior also require the settings integration tests.
 
-The extension exposes a Shell bar during active work, with Stop while recording
-and Cancel while active. When processing finishes, it writes the result to the
+The Shell bar shows a microphone when dictation starts and a spinner after
+Stop. Its icon buttons offer Stop while recording and Cancel throughout. The
+panel menu and accessible names identify the current phase. When processing
+finishes, the extension writes the result to the
 clipboard and sends Ctrl+V to the application that currently has focus.
 It preserves focus and sends no Enter. The destination handles the ordinary
 paste, including when no text field is selected. The extension clears the result

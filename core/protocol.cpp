@@ -1224,6 +1224,19 @@ void lv_protocol_install_progress_free(LVModelInstallProgress *progress) {
 
 namespace lemonvox {
 
+LVProtocolStatus Protocol::make_cleanup_load_request(const ProtocolConfiguration &config,
+    const std::vector<std::uint8_t> &models, TransportRequest &request) {
+    if (config.cleanup_backend != LV_CLEANUP_BACKEND_LEMONADE) return LV_PROTOCOL_CONFIGURATION;
+    auto catalog = lv_protocol_parse_catalog(sliceFrom(models));
+    const auto *model = findSetupModel(&catalog, config.cleanup_model);
+    const bool needs_load = model && model->cleanup && model->downloaded && !model->remote && !model->loaded;
+    lv_protocol_inventory_free(&catalog);
+    if (!needs_load) return LV_PROTOCOL_MODEL_UNAVAILABLE;
+    // Catalog parsing validates the identifier alphabet before it can enter JSON.
+    const auto bridge = bridgeConfig(config);
+    return bridgeRequest(setupRequest(&bridge, "/load", "{\"model_name\":\"" + config.cleanup_model + "\"}"), request);
+}
+
 LVProtocolStatus Protocol::validate_endpoint(const ProtocolEndpointFacts &endpoint) {
     const auto bridge = bridgeEndpoint(endpoint);
     return lv_protocol_validate_endpoint(&bridge);

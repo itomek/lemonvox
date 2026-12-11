@@ -307,12 +307,12 @@ private final class WorkflowBridgeLifetime: @unchecked Sendable {
 
     @discardableResult func completeTransport(operation: UInt64, requestID: UInt64,
         error: LVWorkflowAdapterError, httpStatus: Int, body: Data) -> Bool {
-        guard let handle, acceptCompletion(requestID) else { return false }
-        let accepted = withSlice(body) {
+        // The C bridge owns pending transport requests and erases them on
+        // cancellation, even when the native request never calls back.
+        guard let handle, !closed else { return false }
+        return withSlice(body) {
             lv_workflow_complete_transport(handle, operation, requestID, error, Int32(httpStatus), $0) != 0
         }
-        if accepted { pendingRequestIDs.remove(requestID) }
-        return accepted
     }
 
     @discardableResult func completeInspect(operation: UInt64, requestID: UInt64,
@@ -368,7 +368,6 @@ private final class WorkflowBridgeLifetime: @unchecked Sendable {
         request: UnsafePointer<LVWorkflowTransportRequest>?) {
         guard !closed, let request else { return }
         let raw = request.pointee
-        pendingRequestIDs.insert(requestID)
         native.transportSend(operation: operation, requestID: requestID,
             request: .init(method: raw.method, url: string(raw.url), body: data(raw.body),
                 contentType: raw.content_type.size == 0 ? nil : string(raw.content_type), timeoutMS: raw.timeout_ms))

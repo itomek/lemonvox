@@ -441,27 +441,28 @@ send_shortcut 'Clutter.KEY_Control_L, Clutter.KEY_Alt_L' 'Clutter.KEY_space'
 wait_for_backend_state recording
 wait_for_extension_state recording true
 wait_for_eval \
-    "import('resource:///org/gnome/shell/ui/main.js').then(Main => { const bar = Main.extensionManager.lookup('$uuid').stateObj._bar; return bar.actor.visible && !bar.actor.can_focus && bar._stop.visible && bar._cancel.visible && !bar._copy.visible && !bar._settings.visible && global.display.focus_window?.get_title() === 'LemonVox Native Fixture' ? 'recording-bar-focus-preserved' : 'recording-bar-check-failed'; })" \
+    "import('resource:///org/gnome/shell/ui/main.js').then(Main => { const bar = Main.extensionManager.lookup('$uuid').stateObj._bar; return bar.actor.visible && !bar.actor.can_focus && bar._microphone.visible && !bar._label.visible && !bar._spinner.visible && bar._stop.visible && bar._stop.child.icon_name === 'media-playback-stop-symbolic' && bar._cancel.visible && !bar._copy.visible && !bar._settings.visible && global.display.focus_window?.get_title() === 'LemonVox Native Fixture' ? 'recording-bar-focus-preserved' : 'recording-bar-check-failed'; })" \
     recording-bar-focus-preserved
 assert_fixture_focus focused
 capture_private_shell gnome-shell-recording
 
 # Capture processing using the same production extension and disposable backend.
 # No microphone, model or inference service is involved.
-if [[ -n "${LEMONVOX_EVIDENCE_DIR:-}" ]]; then
-    gdbus call --session --dest com.itomek.LemonVox \
-        --object-path /com/itomek/LemonVox --method com.itomek.LemonVox.Stop >/dev/null
-    wait_for_backend_state transcribing
-    wait_for_extension_state transcribing true
-    capture_private_shell gnome-shell-processing
-    gdbus call --session --dest com.itomek.LemonVox \
-        --object-path /com/itomek/LemonVox --method com.itomek.LemonVox.Cancel >/dev/null
-    wait_for_backend_state idle
-    wait_for_extension_state idle false
-    send_shortcut 'Clutter.KEY_Control_L, Clutter.KEY_Alt_L' 'Clutter.KEY_space'
-    wait_for_backend_state recording
-    wait_for_extension_state recording true
-fi
+gdbus call --session --dest com.itomek.LemonVox \
+    --object-path /com/itomek/LemonVox --method com.itomek.LemonVox.Stop >/dev/null
+wait_for_backend_state transcribing
+wait_for_extension_state transcribing true
+wait_for_eval \
+    "import('resource:///org/gnome/shell/ui/main.js').then(Main => { const bar = Main.extensionManager.lookup('$uuid').stateObj._bar; return bar.actor.visible && bar._spinner.visible && !bar._microphone.visible && !bar._label.visible && !bar._stop.visible && bar._cancel.visible ? 'processing-spinner-visible' : 'processing-bar-check-failed'; })" \
+    processing-spinner-visible
+capture_private_shell gnome-shell-processing
+gdbus call --session --dest com.itomek.LemonVox \
+    --object-path /com/itomek/LemonVox --method com.itomek.LemonVox.Cancel >/dev/null
+wait_for_backend_state idle
+wait_for_extension_state idle false
+send_shortcut 'Clutter.KEY_Control_L, Clutter.KEY_Alt_L' 'Clutter.KEY_space'
+wait_for_backend_state recording
+wait_for_extension_state recording true
 
 # A bare Escape is still ordinary application input even while recording.
 send_shortcut '' 'Clutter.KEY_Escape'
@@ -487,7 +488,7 @@ phase='error-recovery'
 # on the disposable synthetic backend, not a production extension hook.
 kill -USR1 "$backend_pid"
 wait_for_eval \
-    "import('resource:///org/gnome/shell/ui/main.js').then(Main => { const extension = Main.extensionManager.lookup('$uuid').stateObj; const bar = extension._bar; return bar.actor.visible && bar._settings.visible && bar._cancel.visible && !bar._stop.visible && !bar._copy.visible && !extension._bindings._active && global.display.focus_window?.get_title() === 'LemonVox Native Fixture' ? 'idle-error-recovery-visible' : 'idle-error-recovery-check-failed'; })" \
+    "import('resource:///org/gnome/shell/ui/main.js').then(Main => { const extension = Main.extensionManager.lookup('$uuid').stateObj; const bar = extension._bar; return bar.actor.visible && bar._label.visible && !bar._spinner.visible && !bar._microphone.visible && bar._settings.visible && bar._cancel.visible && !bar._stop.visible && !bar._copy.visible && !extension._bindings._active && global.display.focus_window?.get_title() === 'LemonVox Native Fixture' ? 'idle-error-recovery-visible' : 'idle-error-recovery-check-failed'; })" \
     idle-error-recovery-visible
 assert_fixture_focus focused
 capture_private_shell gnome-shell-error

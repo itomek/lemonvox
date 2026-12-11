@@ -181,9 +181,10 @@ void WorkflowCore::request_models(OperationId operation) {
     send_readiness_request(operation, Readiness::checking, std::move(request));
 }
 
-void WorkflowCore::send_readiness_request(OperationId operation, Readiness stage, TransportRequest request) {
+void WorkflowCore::send_readiness_request(OperationId operation, Readiness stage, TransportRequest request,
+    std::optional<TransportRequest> cleanup_load) {
     readiness_ = stage;
-    transport_.send(operation, std::move(request), [this, operation, stage](OperationId completed, TransportResponse response) {
+    transport_.send(operation, std::move(request), [this, operation, stage, cleanup_load = std::move(cleanup_load)](OperationId completed, TransportResponse response) mutable {
         if (completed != operation || active_operation_ != operation || shutting_down_ || readiness_ != stage) return;
         if (response.error == AdapterError::canceled) {
             finish_canceled(completed, true);
@@ -206,12 +207,19 @@ void WorkflowCore::send_readiness_request(OperationId operation, Readiness stage
                 fail_protocol(completed, models, response.status);
                 return;
             }
+            if (phase_ == WorkflowPhase::recording && protocol_config_.cleanup_backend == LV_CLEANUP_BACKEND_LEMONADE) {
+                TransportRequest load;
+                if (Protocol::make_cleanup_load_request(protocol_config_, response.bytes, load) == LV_PROTOCOL_OK)
+                    cleanup_load = std::move(load);
+            }
             if (warmup) {
-                send_readiness_request(completed, Readiness::loading, std::move(*warmup));
+                send_readiness_request(completed, Readiness::loading, std::move(*warmup), std::move(cleanup_load));
                 return;
             }
         }
         readiness_ = Readiness::ready;
+        if (cleanup_load && !unsupported_load && phase_ == WorkflowPhase::recording)
+            warm_cleanup_model(completed, std::move(*cleanup_load));
         transcribe_if_ready(completed);
     });
 }
@@ -231,6 +239,18 @@ void WorkflowCore::request_capture_start(OperationId operation) {
         diagnostics_.record({DiagnosticEvent::recording_started, AdapterError::none, 0});
         set_phase(completed, WorkflowPhase::recording);
         if (active_operation_ == completed && !shutting_down_) request_models(completed);
+    });
+}
+
+void WorkflowCore::warm_cleanup_model(OperationId operation, TransportRequest load) {
+    load.timeout_ms = 15000;
+    warmup_load_ = next_operation_++;
+    transport_.send(warmup_load_, std::move(load), [this, operation](OperationId id, TransportResponse) {
+        if (active_operation_ != operation || id != warmup_load_) return;
+        warmup_load_ = 0;
+        // Inference is authoritative, including when a speculative load fails.
+        if (auto pending = std::exchange(deferred_cleanup_, std::nullopt))
+            send_cleanup(operation, std::move(*pending));
     });
 }
 
@@ -306,7 +326,14 @@ void WorkflowCore::request_cleanup(OperationId operation, TransportRequest reque
     diagnostics_.record({DiagnosticEvent::cleanup_started, AdapterError::none, 0});
     set_phase(operation, WorkflowPhase::cleaning);
     if (active_operation_ != operation || shutting_down_) return;
+    if (warmup_load_ != 0) {
+        deferred_cleanup_ = std::move(request);
+        return;
+    }
+    send_cleanup(operation, std::move(request));
+}
 
+void WorkflowCore::send_cleanup(OperationId operation, TransportRequest request) {
     const auto step = begin_step(Step::cleanup);
     const auto started = std::chrono::steady_clock::now();
     transport_.send(operation, std::move(request), [this, step, started](OperationId completed, TransportResponse response) {
@@ -505,6 +532,8 @@ void WorkflowCore::fail_adapter(OperationId operation, AdapterError error) {
 void WorkflowCore::invalidate_active() {
     readiness_ = Readiness::idle;
     active_operation_ = 0;
+    if (warmup_load_ != 0) transport_.cancel(std::exchange(warmup_load_, 0));
+    deferred_cleanup_.reset();
     pending_step_ = 0;
     step_ = Step::none;
     original_target_ = {};
