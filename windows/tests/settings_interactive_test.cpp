@@ -55,8 +55,12 @@ struct Fake {
     bool suspended = false;
     int suspend_calls = 0;
     bool apply_fails = false;
+    struct AppliedShortcuts {
+        TriggerBinding trigger;
+        std::optional<TriggerBinding> cancellation;
+    };
+    std::vector<AppliedShortcuts> applied;
     bool save_fails = false;
-    std::vector<TriggerBinding> applied;
     std::optional<WinPreferences> saved;
     int save_calls = 0;
     int privacy_calls = 0;
@@ -80,8 +84,9 @@ struct Fake {
         services.list_devices = [] {
             return std::vector<SettingsDevice>{{L"{dev1}", L"Desk mic"}, {L"{dev2}", L"Headset"}};
         };
-        services.apply_trigger = [this](const TriggerBinding &binding, std::wstring *error) {
-            applied.push_back(binding);
+        services.apply_shortcuts = [this](const TriggerBinding &binding,
+                                       const std::optional<TriggerBinding> &cancellation, std::wstring *error) {
+            applied.push_back({binding, cancellation});
             if (apply_fails && error) *error = L"already registered by another app";
             return !apply_fails;
         };
@@ -250,6 +255,7 @@ std::vector<std::string> check_automation(const SettingsWindow &window) {
         {item(window, SettingsControl::prompt_edit), L"Cleanup prompt"},
         {item(window, SettingsControl::shortcut_combo), L"Shortcut"},
         {item(window, SettingsControl::recorder_edit), L"Custom shortcut"},
+        {item(window, SettingsControl::cancellation_recorder_edit), L"Cancel dictation"},
         {item(window, SettingsControl::microphone_combo), L"Microphone"},
         {item(window, SettingsControl::refresh_button), L"Refresh models"},
         {item(window, SettingsControl::advanced_button), L"Advanced…"},
@@ -363,6 +369,7 @@ int main() {
         CHECK(text_of(item(window, SettingsControl::endpoint_edit)) == L"http://127.0.0.1:13305/v1");
         CHECK(text_of(item(window, SettingsControl::prompt_edit)) == L"Clean up.\r\nKeep meaning.");
         CHECK(combo_selected(item(window, SettingsControl::shortcut_combo)) == L"Alt twice");
+        CHECK(text_of(item(window, SettingsControl::cancellation_recorder_edit)) == L"Not set");
         CHECK(combo_items(item(window, SettingsControl::microphone_combo))
             == (std::vector<std::wstring>{L"System default", L"Desk mic", L"Headset"}));
         CHECK(combo_selected(item(window, SettingsControl::microphone_combo)) == L"System default");
@@ -415,6 +422,7 @@ int main() {
             SettingsControl::install_asr_button, SettingsControl::install_cleanup_button,
             SettingsControl::cancel_install_button, SettingsControl::prompt_edit,
             SettingsControl::reset_prompt_button, SettingsControl::shortcut_combo, SettingsControl::recorder_edit,
+            SettingsControl::cancellation_recorder_edit, SettingsControl::cancellation_clear_button,
             SettingsControl::microphone_combo, SettingsControl::privacy_button,
             SettingsControl::advanced_button, SettingsControl::endpoint_edit};
         for (size_t i = 0; i + 1 < order.size(); ++i) {
@@ -482,7 +490,7 @@ int main() {
         fake.save_fails = true;
         select_combo(item(window, SettingsControl::shortcut_combo), L"Left Shift once");
         CHECK(fake.saved->trigger == before_failure.trigger);
-        CHECK(fake.applied.back() == before_failure.trigger);
+        CHECK(fake.applied.back().trigger == before_failure.trigger);
         CHECK(text_of(item(window, SettingsControl::status)).find(L"Changes could not be saved") == 0);
         fake.save_fails = false;
         focus(window, SettingsControl::recorder_edit);
@@ -492,6 +500,36 @@ int main() {
         CHECK(!fake.suspended);
         click(window, SettingsControl::privacy_button);
         CHECK(fake.privacy_calls == 1);
+
+        // Cancellation shortcuts are opt-in and their recorder becomes
+        // unavailable while a session is active, so it cannot eat a real
+        // cancellation chord.
+        window.set_shortcuts_editable(false);
+        CHECK(!IsWindowEnabled(item(window, SettingsControl::shortcut_combo)));
+        CHECK(!IsWindowEnabled(item(window, SettingsControl::recorder_edit)));
+        CHECK(!IsWindowEnabled(item(window, SettingsControl::cancellation_recorder_edit)));
+        CHECK(!IsWindowEnabled(item(window, SettingsControl::cancellation_clear_button)));
+        window.set_shortcuts_editable(true);
+        CHECK(IsWindowEnabled(item(window, SettingsControl::cancellation_recorder_edit)));
+
+        // A bare Escape leaves cancellation unset; only a held modifier plus
+        // Escape is captured. Clear removes an opt-in value again.
+        focus(window, SettingsControl::cancellation_recorder_edit);
+        send_keys(window.hwnd(), {{VK_ESCAPE, false}, {VK_ESCAPE, true}});
+        CHECK(text_of(item(window, SettingsControl::cancellation_recorder_edit)) == L"Not set");
+        CHECK(!fake.suspended);
+        focus(window, SettingsControl::cancellation_recorder_edit);
+        send_keys(window.hwnd(), {{VK_SHIFT, false}, {VK_ESCAPE, false}, {VK_ESCAPE, true}, {VK_SHIFT, true}});
+        CHECK(text_of(item(window, SettingsControl::cancellation_recorder_edit)) == L"Shift+Esc");
+        CHECK(!fake.suspended);
+        CHECK(fake.saved->cancellation == std::optional<TriggerBinding>{combination(MOD_SHIFT, VK_ESCAPE)});
+        CHECK(fake.applied.back().cancellation == fake.saved->cancellation);
+        click(window, SettingsControl::cancellation_clear_button);
+        CHECK(!fake.saved->cancellation);
+        CHECK(text_of(item(window, SettingsControl::cancellation_recorder_edit)) == L"Not set");
+        focus(window, SettingsControl::cancellation_recorder_edit);
+        send_keys(window.hwnd(), {{VK_SHIFT, false}, {VK_ESCAPE, false}, {VK_ESCAPE, true}, {VK_SHIFT, true}});
+        CHECK(text_of(item(window, SettingsControl::cancellation_recorder_edit)) == L"Shift+Esc");
         click(window, SettingsControl::reset_prompt_button);
         pump_for(400);
         CHECK(fake.saved->cleanup_prompt == kDefaultPrompt);
