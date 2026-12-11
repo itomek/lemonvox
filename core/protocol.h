@@ -225,6 +225,7 @@ void lv_protocol_inventory_free(LVProtocolInventory *inventory);
 }
 
 #include "adapters.h"
+#include <optional>
 
 #include <string>
 #include <vector>
@@ -326,6 +327,8 @@ public:
     static LVProtocolStatus parse_inventory(const std::vector<std::uint8_t> &json, ProtocolInventory &inventory);
     static LVProtocolStatus validate_models(const std::vector<std::uint8_t> &json,
         const ProtocolConfiguration &config);
+    static LVProtocolStatus prepare_models(const std::vector<std::uint8_t> &inventory,
+        const ProtocolConfiguration &config, std::optional<TransportRequest> &warmup);
 };
 
 } // namespace lemonvox

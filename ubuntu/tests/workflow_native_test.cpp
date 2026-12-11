@@ -61,7 +61,12 @@ void run(bool cancel_recording, bool cancel_processing, bool empty_transcript, b
     std::string text;
     bool failed = false, completed = false, recording = false;
     WorkflowCoreCallbacks cb;
-    cb.phase_changed = [&](OperationId, WorkflowPhase phase) { if (phase == WorkflowPhase::recording) recording = true; };
+    cb.phase_changed = [&](OperationId, WorkflowPhase phase) {
+        if (phase == WorkflowPhase::recording) {
+            assert(s.model_checks == 0);
+            recording = true;
+        }
+    };
     cb.text_ready = [&](OperationId, std::string result) { text = std::move(result); };
     cb.failed = [&](OperationId, WorkflowFailure) { failed = true; };
     cb.completed = [&](OperationId, WorkflowOutcome outcome) { assert(outcome.kind == WorkflowOutcomeKind::copy_fallback); completed = true; };
@@ -76,8 +81,8 @@ void run(bool cancel_recording, bool cancel_processing, bool empty_transcript, b
     while (std::chrono::steady_clock::now() < deadline) {
         while (g_main_context_pending(nullptr)) g_main_context_iteration(nullptr, FALSE);
         if (recording && recording_at == std::chrono::steady_clock::time_point{}) recording_at = std::chrono::steady_clock::now();
-        if (recording && !stopped && std::chrono::steady_clock::now() - recording_at > std::chrono::milliseconds(250)) {
-            assert(s.model_checks == 0);
+        if (recording && !stopped && s.model_checks == 1 &&
+            std::chrono::steady_clock::now() - recording_at > std::chrono::milliseconds(250)) {
             stopped = true;
             if (cancel_recording) { s.core->cancel(); s.canceled = true; }
             else { assert(s.core->stop("native-test-boundary")); assert(!s.core->stop("duplicate")); }
@@ -93,7 +98,7 @@ void run(bool cancel_recording, bool cancel_processing, bool empty_transcript, b
     } else if (empty_transcript || server_error) assert(failed && !completed && text.empty() && s.cleanups == 0);
     else { assert(completed && !failed && text == "Send Alex the 14 invoices on Friday." && s.transcriptions == 1 && s.cleanups == 1); }
     assert(s.core->phase() == WorkflowPhase::idle);
-    assert(s.model_checks == (cancel_recording ? 0 : 1));
+    assert(s.model_checks == 1);
     if (!cancel_recording) assert(s.wav_seen);
     assert(!log.entries.empty());
     s.core->shutdown(); s.core.reset();

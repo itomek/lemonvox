@@ -11,6 +11,13 @@ does not need to be loaded into memory yet: loading on first use is normal and
 can take time. Downloading files and loading existing files into memory are
 different operations.
 
+On Windows, macOS and Ubuntu, dictation opens the microphone first. While you
+speak, LemonVox checks both model selections and asks Lemonade to load the
+selected speech model if its inventory identifies it as installed and local.
+If the server is unreachable or a required model is unavailable, recording ends
+and the app shows the error. Stop ends recording immediately. Audio is sent
+once recording has ended and the server is ready.
+
 For a supported Lemonade server, refresh the catalog and choose the missing
 model's setup action. Review the model name, available size estimate and server
 destination before confirming the download. Files are downloaded by the server

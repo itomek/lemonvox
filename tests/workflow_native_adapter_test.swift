@@ -90,8 +90,10 @@ import Foundation
         adapter.attach(bridge)
         let operation = bridge.start(validConfig())
         precondition(operation != 0)
-        await waitUntil { capture.isRecording }
-        precondition(transport.requests.isEmpty, "Capture must start before contacting Lemonade")
+        await waitUntil { !transport.requests.isEmpty }
+        precondition(capture.isRecording && transport.requests.count == 1)
+        precondition(transport.requests[0].url?.path == "/v1/models",
+            "Only the model check may run during capture")
         precondition(bridge.stop(boundary: "LemonVox-fixture"))
         precondition(!bridge.stop(boundary: "LemonVox-fixture"), "Stop may finish capture only once")
         await waitUntil { paste.active }
@@ -140,6 +142,7 @@ import Foundation
             precondition(bridge.start(validConfig()) != 0)
             await waitUntil { !failures.isEmpty }
             precondition(failures[0].adapterError == expected)
+            precondition(transport.requests.isEmpty, "Failed capture must not contact Lemonade")
             bridge.close()
         }
         let capture = CaptureFake()
