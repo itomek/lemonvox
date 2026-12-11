@@ -33,7 +33,7 @@ struct WasapiCapture::Shared {
 };
 
 struct WasapiCapture::Worker {
-    enum class Kind : std::uint8_t { start, stop, cancel, shutdown };
+    enum class Kind : std::uint8_t { prepare, start, stop, cancel, shutdown };
     struct Command {
         Kind kind = Kind::shutdown;
         OperationId operation = 0;
@@ -73,12 +73,13 @@ private:
         ComScope com;
         com_ready_ = com.usable();
         for (;;) {
-            HANDLE handles[2] = {command_event_, stream_ ? stream_->ready_event() : nullptr};
-            const DWORD count = stream_ ? 2 : 1;
+            const bool capturing = stream_ && recording_ != 0;
+            HANDLE handles[2] = {command_event_, capturing ? stream_->ready_event() : nullptr};
+            const DWORD count = capturing ? 2 : 1;
             // The timeout keeps device-loss detection alive if a driver stops signaling.
-            WaitForMultipleObjects(count, handles, FALSE, stream_ ? 100 : INFINITE);
+            WaitForMultipleObjects(count, handles, FALSE, capturing ? 100 : INFINITE);
             if (!drain_commands()) break;
-            if (stream_) pump();
+            if (stream_ && recording_ != 0) pump();
         }
         teardown();
     }
@@ -94,36 +95,78 @@ private:
                 queue_.pop_front();
             }
             switch (command.kind) {
+            case Kind::prepare:
+                keep_ready_ = true;
+                prepare_if_idle();
+                break;
             case Kind::start: handle_start(command.operation, std::move(command.started)); break;
             case Kind::stop: handle_stop(command.operation, std::move(command.stopped)); break;
             case Kind::cancel:
-                if (recording_ != 0 && recording_ <= command.operation) teardown();
+                if (recording_ != 0 && recording_ <= command.operation) {
+                    stop_stream();
+                    clear_recording();
+                    prepare_if_idle();
+                }
                 break;
             case Kind::shutdown: return false;
             }
         }
     }
 
-    void handle_start(OperationId operation, VoidCompletion completion) {
-        if (shared_->canceled(operation)) return;
-        teardown();
-        shared_->last_failure.store(CaptureFailureReason::none);
-        std::wstring device_id;
-        {
-            std::lock_guard<std::mutex> lock(shared_->mutex);
-            device_id = shared_->device_id;
-        }
+    std::wstring selected_device() const {
+        std::lock_guard<std::mutex> lock(shared_->mutex);
+        return shared_->device_id;
+    }
 
+    CaptureFailureReason open_stream(const std::wstring &device_id) {
+        stream_.reset();
         CaptureFailureReason reason = CaptureFailureReason::internal;
         if (com_ready_ && backend_) reason = backend_->open(device_id, stream_);
         if (reason == CaptureFailureReason::none && !(stream_ && audio::is_valid(stream_->format()))) {
             reason = CaptureFailureReason::format;
         }
-        if (reason == CaptureFailureReason::none) reason = stream_->start();
+        if (reason == CaptureFailureReason::none) stream_device_id_ = device_id;
+        else stream_.reset();
+        return reason;
+    }
+
+    void prepare_if_idle() {
+        if (!keep_ready_ || recording_ != 0 || shared_->closed.load()) return;
+        const auto device_id = selected_device();
+        if (!stream_ || stream_device_id_ != device_id) open_stream(device_id);
+    }
+
+    void handle_start(OperationId operation, VoidCompletion completion) {
+        if (!shared_->deliverable(operation)) return;
+        if (recording_ != 0) {
+            stop_stream();
+            clear_recording();
+        }
+        shared_->last_failure.store(CaptureFailureReason::none);
+        const auto device_id = selected_device();
+        const bool reused = stream_ && stream_device_id_ == device_id;
+        auto reason = reused ? CaptureFailureReason::none : open_stream(device_id);
+        if (reason == CaptureFailureReason::none) {
+            if (!shared_->deliverable(operation)) return;
+            reason = stream_->start();
+            // The default device or microphone permissions can change while idle.
+            if (reused && reason != CaptureFailureReason::none) {
+                reason = open_stream(device_id);
+                if (reason == CaptureFailureReason::none) {
+                    if (!shared_->deliverable(operation)) return;
+                    reason = stream_->start();
+                }
+            }
+        }
         if (reason != CaptureFailureReason::none) {
             stream_.reset();
             shared_->last_failure.store(reason);
             deliver(operation, [completion, operation] { completion(operation, {AdapterError::unavailable}); });
+            return;
+        }
+        if (!shared_->deliverable(operation)) {
+            // A successful Start may have raced a cancellation or shutdown.
+            stop_stream();
             return;
         }
 
@@ -146,7 +189,7 @@ private:
         }
         if (stream_) {
             pump();
-            stream_.reset();
+            stop_stream();
         }
         BytesResult result;
         if (failed_ != CaptureFailureReason::none) {
@@ -154,10 +197,11 @@ private:
         } else if (audio::duration_seconds(mono_.size(), format_.sample_rate) >= kMinSeconds) {
             result.bytes = audio::mono_to_wav(mono_.data(), mono_.size(), format_.sample_rate);
         }
-        teardown();
+        clear_recording();
         deliver(operation, [completion, operation, result = std::move(result)]() mutable {
             completion(operation, std::move(result));
         });
+        prepare_if_idle();
     }
 
     void pump() {
@@ -232,6 +276,14 @@ private:
 
     void teardown() {
         stream_.reset();
+        clear_recording();
+    }
+
+    void stop_stream() {
+        if (stream_ && (!keep_ready_ || !stream_->stop_and_reset())) stream_.reset();
+    }
+
+    void clear_recording() {
         discard_audio();
         recording_ = 0;
         failed_ = CaptureFailureReason::none;
@@ -255,7 +307,9 @@ private:
 
     // Owned by the worker thread.
     bool com_ready_ = false;
+    bool keep_ready_ = false;
     std::unique_ptr<CaptureStream> stream_;
+    std::wstring stream_device_id_;
     OperationId recording_ = 0;
     CaptureFailureReason failed_ = CaptureFailureReason::none;
     audio::PcmFormat format_;
@@ -281,6 +335,11 @@ WasapiCapture::~WasapiCapture() {
 void WasapiCapture::set_device_id(std::wstring device_id) {
     std::lock_guard<std::mutex> lock(shared_->mutex);
     shared_->device_id = std::move(device_id);
+}
+
+void WasapiCapture::prepare() {
+    std::lock_guard<std::mutex> lock(shutdown_mutex_);
+    if (worker_) worker_->enqueue({Worker::Kind::prepare, 0, {}, {}});
 }
 
 std::wstring WasapiCapture::device_id() const {
