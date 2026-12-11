@@ -230,6 +230,7 @@ void finish_with_cleanup(WorkflowCore &workflow, FakeCapture &capture, FakeTrans
 enum class DelayedBoundary : std::size_t {
     original_target,
     capture_start,
+    recording_models,
     capture_stop,
     models,
     transcription,
@@ -245,6 +246,7 @@ OperationId reach_delayed_boundary(DelayedBoundary boundary, WorkflowCore &workf
     insertion.complete_original(0, insertion.original_result);
     if (boundary == DelayedBoundary::capture_start) return operation;
     capture.complete_start(0, {AdapterError::none});
+    if (boundary == DelayedBoundary::recording_models) return operation;
     assert(workflow.stop("LemonVox-fixture"));
     if (boundary == DelayedBoundary::capture_stop) return operation;
     capture.complete_stop(0, wav_bytes());
@@ -272,6 +274,7 @@ void deliver_old_completion(DelayedBoundary boundary, FakeCapture &capture, Fake
     case DelayedBoundary::capture_stop:
         capture.complete_stop(0, wav_bytes());
         return;
+    case DelayedBoundary::recording_models:
     case DelayedBoundary::models:
         transport.complete(0, successful_inventory());
         return;
@@ -302,7 +305,14 @@ void start_opens_microphone_without_contacting_server() {
         FakeTransport transport;
         FakeInsertion insertion;
         FakeDiagnostics diagnostics;
-        WorkflowCore workflow(capture, transport, insertion, diagnostics, {});
+        bool announced_recording = false;
+        WorkflowCoreCallbacks callbacks;
+        callbacks.phase_changed = [&](OperationId, WorkflowPhase phase) {
+            if (phase != WorkflowPhase::recording) return;
+            assert(transport.pending.empty());
+            announced_recording = true;
+        };
+        WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
         auto config = valid_config();
         config.preferences.paste_at_current_focus = paste_at_current_focus;
 
@@ -313,11 +323,15 @@ void start_opens_microphone_without_contacting_server() {
         assert(capture.starts == std::vector<OperationId>({operation}));
         assert(workflow.phase() == WorkflowPhase::preparing);
         capture.complete_start(0, {AdapterError::none});
+        assert(announced_recording);
         assert(workflow.phase() == WorkflowPhase::recording);
-        assert(transport.pending.empty());
+        assert(transport.pending.size() == 1);
+        assert(transport.pending.front().request.method == HttpMethod::get);
+        assert(transport.pending.front().request.url == "http://127.0.0.1:13305/v1/models");
         assert(diagnostics.entries.front().event == DiagnosticEvent::recording_started);
         workflow.cancel();
-        assert(transport.pending.empty());
+        transport.complete_next(successful_inventory());
+        assert(transport.pending.size() == 1);
     }
 }
 
@@ -385,6 +399,7 @@ void stop_runs_model_gate_then_transcribes_cleans_and_inserts() {
     capture.complete_start(0, {AdapterError::none});
 
     assert(workflow.phase() == WorkflowPhase::recording);
+    assert(transport.pending.size() == 1);
     assert(workflow.stop("LemonVox-fixture"));
     assert(workflow.phase() == WorkflowPhase::transcribing);
     assert(capture.stops == std::vector<OperationId>({operation}));
@@ -433,6 +448,82 @@ void stop_runs_model_gate_then_transcribes_cleans_and_inserts() {
     assert(diagnostics.entries[1].event == DiagnosticEvent::transcription_started);
     assert(diagnostics.entries[2].event == DiagnosticEvent::cleanup_started);
     assert(diagnostics.entries[3].event == DiagnosticEvent::insertion_succeeded);
+}
+
+void ready_inventory_waits_for_capture_even_when_stop_is_reentrant() {
+    for (const bool stop_in_recording_callback : {false, true}) {
+        FakeCapture capture;
+        FakeTransport transport;
+        FakeInsertion insertion;
+        FakeDiagnostics diagnostics;
+        WorkflowCore *core = nullptr;
+        WorkflowCoreCallbacks callbacks;
+        callbacks.phase_changed = [&](OperationId, WorkflowPhase phase) {
+            if (phase == WorkflowPhase::recording && stop_in_recording_callback) {
+                assert(core->stop("fixture"));
+            }
+        };
+        WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
+        core = &workflow;
+        const auto operation = workflow.start(valid_config());
+        capture.complete_start(0, {AdapterError::none});
+
+        assert(transport.pending.size() == 1);
+        transport.complete(0, successful_inventory());
+        transport.complete(0, successful_response(R"({"data":[]})"));
+        assert(transport.pending.size() == 1);
+        if (!stop_in_recording_callback) {
+            assert(workflow.phase() == WorkflowPhase::recording);
+            assert(workflow.stop("fixture"));
+        }
+        assert(workflow.phase() == WorkflowPhase::transcribing);
+        assert(capture.stops == std::vector<OperationId>({operation}));
+        capture.complete_stop(0, wav_bytes());
+        assert(transport.pending.size() == 2);
+        assert(transport.pending[1].request.url == "http://127.0.0.1:13305/v1/audio/transcriptions");
+    }
+}
+
+void installed_lemonade_asr_loads_while_listening() {
+    for (const int load_status : {200, 404, 405, 503}) {
+        FakeCapture capture;
+        FakeTransport transport;
+        FakeInsertion insertion;
+        FakeDiagnostics diagnostics;
+        std::vector<WorkflowFailure> failures;
+        WorkflowCoreCallbacks callbacks;
+        callbacks.failed = [&failures](OperationId, WorkflowFailure failure) { failures.push_back(std::move(failure)); };
+        WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
+        start_recording(workflow, capture);
+        transport.complete(0, successful_response(R"({"data":[{"id":"asr","owned_by":"lemonade","downloaded":true,"recipe":"whispercpp","labels":["transcription"]},{"id":"cleanup","downloaded":true,"recipe":"llamacpp","labels":["chat"]}]})"));
+
+        assert(workflow.phase() == WorkflowPhase::recording);
+        assert(transport.pending.size() == 2);
+        const auto &load = transport.pending[1].request;
+        assert(load.method == HttpMethod::post);
+        assert(load.url == "http://127.0.0.1:13305/v1/load");
+        assert(std::string(load.body.begin(), load.body.end()) == R"({"model_name":"asr"})");
+        transport.complete(0, successful_response(R"({"data":[]})"));
+        assert(failures.empty());
+
+        assert(workflow.stop("fixture"));
+        capture.complete_stop(0, wav_bytes());
+        assert(transport.pending.size() == 2);
+
+        TransportResponse response;
+        response.status = load_status;
+        transport.complete(1, std::move(response));
+        transport.complete(1, successful_response("{}"));
+        if (load_status == 503) {
+            assert(failures.size() == 1 && failures.front().http_status == 503);
+            assert(workflow.phase() == WorkflowPhase::idle);
+            assert(transport.pending.size() == 2);
+        } else {
+            assert(failures.empty());
+            assert(transport.pending.size() == 3);
+            assert(transport.pending[2].request.url == "http://127.0.0.1:13305/v1/audio/transcriptions");
+        }
+    }
 }
 
 void upstream_failure_preserves_protocol_safe_utf8_detail() {
@@ -620,6 +711,7 @@ void phase_callbacks_can_cancel_or_shutdown_before_following_native_work() {
         assert(workflow.is_shutdown());
         assert(workflow.phase() == WorkflowPhase::idle);
         assert(capture.stops.empty());
+        assert(transport.pending.empty());
         assert(capture.shut_down && transport.shut_down && insertion.shut_down);
         assert(terminal_event_count(diagnostics.entries) == 1);
         assert(diagnostics.entries.back().event == DiagnosticEvent::canceled);
@@ -643,7 +735,9 @@ void empty_audio_and_model_failures_stop_before_the_next_effect() {
 
         assert(failures.size() == 1);
         assert(failures.front().protocol_status == LV_PROTOCOL_RECORDING);
-        assert(transport.pending.empty());
+        transport.complete_next(successful_inventory());
+        assert(transport.pending.size() == 1);
+        assert(failures.size() == 1);
     }
 
     {
@@ -656,12 +750,13 @@ void empty_audio_and_model_failures_stop_before_the_next_effect() {
         callbacks.failed = [&failures](OperationId, WorkflowFailure failure) { failures.push_back(std::move(failure)); };
         WorkflowCore workflow(capture, transport, insertion, diagnostics, std::move(callbacks));
 
-        start_recording(workflow, capture);
-        assert(workflow.stop("LemonVox-fixture"));
-        capture.complete_stop(0, wav_bytes());
+        const auto operation = start_recording(workflow, capture);
         transport.complete_next(successful_response(R"({"data":[]})"));
 
         assert(failures.size() == 1);
+        assert(workflow.phase() == WorkflowPhase::idle);
+        assert(capture.canceled == std::vector<OperationId>({operation}));
+        assert(!workflow.stop("LemonVox-fixture"));
         assert(failures.front().protocol_status == LV_PROTOCOL_MODEL_UNAVAILABLE);
         assert(failures.front().http_status == 0);
         assert(transport.pending.size() == 1);
@@ -951,6 +1046,7 @@ void cancel_rejects_late_results_at_every_delayed_boundary() {
     const DelayedBoundary boundaries[] = {
         DelayedBoundary::original_target,
         DelayedBoundary::capture_start,
+        DelayedBoundary::recording_models,
         DelayedBoundary::capture_stop,
         DelayedBoundary::models,
         DelayedBoundary::transcription,
@@ -984,9 +1080,20 @@ void cancel_rejects_late_results_at_every_delayed_boundary() {
 
         const auto operation_b = workflow.start(valid_config());
         assert(operation_b > operation);
+        if (boundary == DelayedBoundary::recording_models) {
+            insertion.complete_original(1, insertion.original_result);
+            capture.complete_start(1, {AdapterError::none});
+        }
         const auto after_b = dispatched_effect_count(capture, transport, insertion);
         deliver_old_completion(boundary, capture, transport, insertion);
         assert(dispatched_effect_count(capture, transport, insertion) == after_b);
+        if (boundary == DelayedBoundary::recording_models) {
+            assert(workflow.stop("fixture"));
+            capture.complete_stop(0, wav_bytes());
+            assert(transport.pending.size() == 2);
+            transport.complete(1, successful_inventory());
+            assert(transport.pending.size() == 3);
+        }
     }
 }
 
@@ -1369,20 +1476,23 @@ void preload_overlaps_recording_and_cleanup_waits_only_for_an_active_load() {
         assert(transport.pending.empty());
         capture.complete_start(0, {});
         assert(workflow.phase() == WorkflowPhase::recording && transport.pending.size() == 1);
-        transport.complete(0, successful_inventory());
-        const auto &load = transport.pending.at(1);
+        transport.complete(0, successful_response(R"({"data":[{"id":"asr","owned_by":"lemonade","downloaded":true,"recipe":"whispercpp","labels":["transcription"]},{"id":"cleanup","downloaded":true,"recipe":"llamacpp","labels":["chat"]}]})"));
+        assert(transport.pending.size() == 2);
+        const auto &asr = transport.pending.at(1);
+        assert(std::string(asr.request.body.begin(), asr.request.body.end()) == R"({"model_name":"asr"})");
+        transport.complete(1, successful_response("{}"));
+        const auto &load = transport.pending.at(2);
         assert(load.operation != operation && load.request.method == HttpMethod::post);
         assert(load.request.url == "http://127.0.0.1:13305/v1/load");
         assert(std::string(load.request.body.begin(), load.request.body.end()) == R"({"model_name":"cleanup"})");
-        if (!stop_before_load_finishes) transport.complete(1, successful_response("{}"));
+        if (!stop_before_load_finishes) transport.complete(2, successful_response("{}"));
         assert(workflow.stop("fixture"));
         capture.complete_stop(0, {AdapterError::none, {'R','I','F','F'}});
-        transport.complete(2, successful_inventory());
         transport.complete(3, successful_response(R"({"text":"hello"})"));
         assert(workflow.phase() == WorkflowPhase::cleaning);
         if (stop_before_load_finishes) {
             assert(transport.pending.size() == 4);
-            transport.complete(1, {AdapterError::unavailable, 0, {}});
+            transport.complete(2, {AdapterError::unavailable, 0, {}});
         }
         assert(transport.pending.size() == 5);
         assert(transport.pending.back().request.url == "http://127.0.0.1:13305/v1/chat/completions");
@@ -1404,17 +1514,17 @@ void warmup_skips_ineligible_models_and_ignores_late_completions() {
         R"({"data":[{"id":"other","recipe":"llamacpp","downloaded":true}]})",
         R"({"data":[{"id":"cleanup","recipe":"whispercpp","downloaded":true}]})",
         "invalid JSON"}) {
-        start_recording(workflow, capture, config);
-        const auto count = transport.pending.size();
-        transport.complete(count - 1, successful_response(inventory));
-        assert(transport.pending.size() == count && workflow.phase() == WorkflowPhase::recording);
-        workflow.cancel();
+        ProtocolConfiguration protocol;
+        protocol.cleanup_backend = LV_CLEANUP_BACKEND_LEMONADE;
+        protocol.cleanup_model = "cleanup";
+        TransportRequest load;
+        assert(Protocol::make_cleanup_load_request(protocol, successful_response(inventory).bytes, load) == LV_PROTOCOL_MODEL_UNAVAILABLE);
     }
 
     start_recording(workflow, capture, config);
     const auto probe = transport.pending.size() - 1;
     assert(workflow.stop("fixture"));
-    assert(transport.canceled.back() == transport.pending[probe].operation);
+    assert(transport.canceled.empty());
     transport.complete(probe, successful_inventory());
     assert(transport.pending.size() == probe + 1);
     workflow.cancel();
@@ -1437,6 +1547,8 @@ int main() {
     test_paste_at_current_focus();
     invalid_configuration_completes_before_return_and_rejects_reentrant_restart();
     stop_runs_model_gate_then_transcribes_cleans_and_inserts();
+    ready_inventory_waits_for_capture_even_when_stop_is_reentrant();
+    installed_lemonade_asr_loads_while_listening();
     upstream_failure_preserves_protocol_safe_utf8_detail();
     terminal_failure_rejects_restart_until_its_callbacks_finish();
     terminal_success_rejects_restart_until_its_callbacks_finish();

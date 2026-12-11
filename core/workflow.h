@@ -91,7 +91,6 @@ private:
         original_target,
         capture_start,
         capture_stop,
-        models,
         transcription,
         cleanup,
         inspect_target,
@@ -103,9 +102,12 @@ private:
     std::uint64_t begin_step(Step step);
     void request_original_target(OperationId operation);
     void request_models(OperationId operation);
+    enum class Readiness { idle, checking, loading, ready };
+    void send_readiness_request(OperationId operation, Readiness stage, TransportRequest request,
+        std::optional<TransportRequest> cleanup_load = std::nullopt);
+    void transcribe_if_ready(OperationId operation);
     void request_capture_start(OperationId operation);
-    void warm_cleanup_model(OperationId operation);
-    void cancel_warmup_request(OperationId &request);
+    void warm_cleanup_model(OperationId operation, TransportRequest load);
     void request_capture_stop(OperationId operation);
     void request_transcription(OperationId operation);
     void request_cleanup(OperationId operation, TransportRequest request);
@@ -132,13 +134,13 @@ private:
     TargetToken original_target_;
     WorkflowFallbackReason original_fallback_reason_ = WorkflowFallbackReason::target_unavailable;
     std::vector<std::uint8_t> audio_;
+    Readiness readiness_ = Readiness::idle;
     std::string multipart_boundary_;
     std::string result_text_;
     std::string last_transcription_;
     WorkflowPhase phase_ = WorkflowPhase::idle;
     OperationId next_operation_ = 1;
     OperationId active_operation_ = 0;
-    OperationId warmup_probe_ = 0;
     OperationId warmup_load_ = 0;
     std::optional<TransportRequest> deferred_cleanup_;
     std::uint64_t next_step_ = 1;

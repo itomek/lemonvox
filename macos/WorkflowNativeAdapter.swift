@@ -154,6 +154,7 @@ extension PasteTransaction: WorkflowNativePaste {}
             let body: Data
             let requestStarted = ProcessInfo.processInfo.systemUptime
             do {
+                try Task.checkCancellation()
                 let response = try await transport.send(nativeRequest)
                 body = response.0
                 status = response.1

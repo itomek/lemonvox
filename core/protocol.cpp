@@ -651,7 +651,14 @@ LVProtocolRequest lv_protocol_make_cleanup_request(const LVProtocolConfig *confi
     return request;
 }
 
-static LVProtocolInventory parseInventory(LVProtocolSlice json, bool includeMetadata, bool catalog = false) {
+struct WarmupCandidate {
+    const std::string &id;
+    size_t matches = 0;
+    bool installed_local_asr = false;
+};
+
+static LVProtocolInventory parseInventory(LVProtocolSlice json, bool includeMetadata, bool catalog = false,
+    WarmupCandidate *warmup = nullptr) {
     auto *document = readJSON(json);
     if (!document) return failedInventory(LV_PROTOCOL_RESPONSE);
     const auto *root = yyjson_doc_get_root(document);
@@ -707,6 +714,11 @@ static LVProtocolInventory parseInventory(LVProtocolSlice json, bool includeMeta
         if (catalog && !facts.has_cloud_provider) facts.downloaded = true;
         const auto asr = static_cast<uint8_t>(lv_model_supports(&facts, LV_MODEL_ASR));
         const auto cleanup = static_cast<uint8_t>(lv_model_supports(&facts, LV_MODEL_CLEANUP));
+        if (warmup && id == warmup->id) {
+            ++warmup->matches;
+            warmup->installed_local_asr = asr && downloaded && !cloudProvider && !facts.is_cloud_recipe &&
+                yyjson_equals_str(yyjson_obj_get(item, "owned_by"), "lemonade");
+        }
         bool loaded = false;
         if (catalog && !readOptionalBool(item, "loaded", loaded)) {
             yyjson_doc_free(document);
@@ -802,9 +814,9 @@ LVProtocolInventory lv_protocol_parse_inventory(LVProtocolSlice json) {
     return parseInventory(json, true);
 }
 
-LVProtocolStatus lv_protocol_validate_models(LVProtocolSlice json, const LVProtocolConfig *config) {
+static LVProtocolStatus validateModels(LVProtocolSlice json, const LVProtocolConfig *config, WarmupCandidate *warmup) {
     if (lv_protocol_validate_config(config) != LV_PROTOCOL_OK) return LV_PROTOCOL_CONFIGURATION;
-    auto inventory = parseInventory(json, false);
+    auto inventory = parseInventory(json, false, false, warmup);
     if (inventory.status != LV_PROTOCOL_OK) return inventory.status;
     const auto asr = stringFrom(config->asr_model);
     const auto cleanup = stringFrom(config->cleanup_model);
@@ -817,6 +829,10 @@ LVProtocolStatus lv_protocol_validate_models(LVProtocolSlice json, const LVProto
     }
     lv_protocol_inventory_free(&inventory);
     return hasASR && hasCleanup ? LV_PROTOCOL_OK : LV_PROTOCOL_MODEL_UNAVAILABLE;
+}
+
+LVProtocolStatus lv_protocol_validate_models(LVProtocolSlice json, const LVProtocolConfig *config) {
+    return validateModels(json, config, nullptr);
 }
 
 LVProtocolResult lv_protocol_parse_transcription(LVProtocolSlice json) {
@@ -1234,6 +1250,17 @@ LVProtocolStatus Protocol::validate_config(const ProtocolConfiguration &config) 
 LVProtocolStatus Protocol::make_models_request(const ProtocolConfiguration &config, TransportRequest &request) {
     const auto bridge = bridgeConfig(config);
     return bridgeRequest(lv_protocol_make_models_request(&bridge), request);
+}
+
+LVProtocolStatus Protocol::prepare_models(const std::vector<std::uint8_t> &inventory,
+    const ProtocolConfiguration &config, std::optional<TransportRequest> &warmup) {
+    warmup.reset();
+    const auto bridge = bridgeConfig(config);
+    WarmupCandidate candidate{config.asr_model};
+    const auto status = validateModels(sliceFrom(inventory), &bridge, &candidate);
+    if (status != LV_PROTOCOL_OK || candidate.matches != 1 || !candidate.installed_local_asr ||
+        !validSetupID(candidate.id)) return status;
+    return bridgeRequest(setupRequest(&bridge, "/load", "{\"model_name\":\"" + candidate.id + "\"}"), warmup.emplace());
 }
 
 LVProtocolStatus Protocol::make_transcription_request(const ProtocolConfiguration &config,

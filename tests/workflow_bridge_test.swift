@@ -129,6 +129,7 @@ import Foundation
     static func main() async {
         synchronousRequestsAndStaleCompletions()
         ownedUnicodePayloads()
+        cancellationInvalidatesPendingModelsAndCaptureStop()
         callbackCanCancelAndRestart()
         await shutdownDuringNativeCallbackDefersDestruction()
         await droppingLastReferenceUsesNoCallbackTeardown()
@@ -164,7 +165,7 @@ import Foundation
         precondition(native.originalRequests.count == 1)
         precondition(native.startRequests.count == 1 && native.transportRequests.isEmpty,
             "synchronous original-target completion must dispatch capture before any transport request")
-        completeRecording(bridge, native: native, operation: operation)
+        startRecording(bridge, native: native, operation: operation)
         precondition(native.transportRequests.count == 1)
         let models = native.transportRequests[0]
         precondition(models.2.method == LV_WORKFLOW_METHOD_GET)
@@ -177,6 +178,8 @@ import Foundation
             error: LV_WORKFLOW_ADAPTER_NONE, httpStatus: 200, body: inventory))
         precondition(!bridge.completeTransport(operation: operation, requestID: models.1,
             error: LV_WORKFLOW_ADAPTER_NONE, httpStatus: 200, body: inventory))
+        precondition(native.transportRequests.count == 1, "Ready models must wait for capture to finish")
+        finishRecording(bridge, native: native, operation: operation)
 
         let transcription = native.transportRequests[1]
         var acceptedDuringPrepare = true
@@ -194,12 +197,15 @@ import Foundation
         precondition(bridge.destroyIfReady())
     }
 
-    private static func completeRecording(_ bridge: WorkflowBridge, native: NativeFake, operation: UInt64) {
+    private static func startRecording(_ bridge: WorkflowBridge, native: NativeFake, operation: UInt64) {
         let captureStart = native.startRequests[0]
         precondition(bridge.completeCaptureStart(operation: operation, requestID: captureStart.1,
             error: LV_WORKFLOW_ADAPTER_NONE))
+        precondition(native.transportRequests.count == 1, "Model checking must start while recording")
+    }
+
+    private static func finishRecording(_ bridge: WorkflowBridge, native: NativeFake, operation: UInt64) {
         precondition(bridge.stop(boundary: "LemonVox-fixture"))
-        precondition(native.transportRequests.isEmpty, "Lemonade must wait for capture to finish")
         let captureStop = native.stopRequests[0]
         precondition(bridge.completeCaptureStop(operation: operation, requestID: captureStop.1,
             error: LV_WORKFLOW_ADAPTER_NONE, wav: Data("RIFF".utf8)))
@@ -217,7 +223,9 @@ import Foundation
 
         precondition(bridge.lastTranscription.isEmpty)
         let operation = bridge.start(validConfig())
-        completeRecording(bridge, native: native, operation: operation)
+        startRecording(bridge, native: native, operation: operation)
+        finishRecording(bridge, native: native, operation: operation)
+        precondition(native.transportRequests.count == 1, "Finished capture must wait for model checking")
         let models = native.transportRequests[0]
         precondition(bridge.completeTransport(operation: operation, requestID: models.1,
             error: LV_WORKFLOW_ADAPTER_NONE, httpStatus: 200, body: inventory))
@@ -258,7 +266,8 @@ import Foundation
             callbacks: .init(failed: { _, failure in failures.append(failure) }))
         errorNative.bridge = errorBridge
         let errorOperation = errorBridge.start(validConfig())
-        completeRecording(errorBridge, native: errorNative, operation: errorOperation)
+        startRecording(errorBridge, native: errorNative, operation: errorOperation)
+        finishRecording(errorBridge, native: errorNative, operation: errorOperation)
         let errorModels = errorNative.transportRequests[0]
         precondition(errorBridge.completeTransport(operation: errorOperation, requestID: errorModels.1,
             error: LV_WORKFLOW_ADAPTER_NONE, httpStatus: 401,
@@ -294,6 +303,28 @@ import Foundation
             "the canceled operation must not dispatch a request after its phase callback")
         bridge.shutdown()
         precondition(bridge.destroyIfReady())
+    }
+
+    private static func cancellationInvalidatesPendingModelsAndCaptureStop() {
+        let native = NativeFake()
+        native.completeOriginalSynchronously = true
+        let bridge = WorkflowBridge(native: native)
+        native.bridge = bridge
+        let canceledOperation = bridge.start(validConfig())
+        startRecording(bridge, native: native, operation: canceledOperation)
+        let models = native.transportRequests[0]
+        precondition(bridge.stop(boundary: "LemonVox-canceled"))
+        let captureStop = native.stopRequests[0]
+
+        bridge.cancel()
+        let nextOperation = bridge.start(validConfig())
+        precondition(nextOperation > canceledOperation)
+        precondition(!bridge.completeCaptureStop(operation: canceledOperation, requestID: captureStop.1,
+            error: LV_WORKFLOW_ADAPTER_NONE, wav: Data("RIFF".utf8)))
+        precondition(!bridge.completeTransport(operation: canceledOperation, requestID: models.1,
+            error: LV_WORKFLOW_ADAPTER_NONE, httpStatus: 200, body: inventory))
+        precondition(native.transportRequests.count == 1 && native.startRequests.last?.0 == nextOperation)
+        bridge.close()
     }
 
     private static func shutdownDuringNativeCallbackDefersDestruction() async {

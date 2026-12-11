@@ -109,7 +109,7 @@ import Foundation
         await waitUntil { phase == LV_WORKFLOW_PHASE_CLEANING }
         precondition(!capture.isRecording)
         precondition(transport.requests.map { $0.url!.lastPathComponent } ==
-            ["models", "load", "models", "transcriptions"])
+            ["models", "load", "transcriptions"])
         transport.pendingLoad?.resume()
         transport.pendingLoad = nil
         await waitUntil { paste.active }
@@ -124,7 +124,7 @@ import Foundation
         } else {
             await waitUntil { outcomes.count == 1 }
             precondition(failures.isEmpty && clipboard.text == "Synthetic transcript.")
-            precondition(capture.starts == 1 && transport.requests.count == 5)
+            precondition(capture.starts == 1 && transport.requests.count == 4)
             let cleanup = transport.requests.first { $0.url?.path.hasSuffix("/chat/completions") == true }!
             let cleanupBody = try! JSONSerialization.jsonObject(with:cleanup.httpBody!) as! [String:Any]
             precondition(cleanupBody["enable_thinking"] as? Bool == false)
@@ -158,6 +158,7 @@ import Foundation
             precondition(bridge.start(validConfig()) != 0)
             await waitUntil { !failures.isEmpty }
             precondition(failures[0].adapterError == expected)
+            precondition(transport.requests.isEmpty, "Failed capture must not contact Lemonade")
             bridge.close()
         }
         let capture = CaptureFake()
