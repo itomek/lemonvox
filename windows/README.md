@@ -20,7 +20,8 @@ Allow desktop microphone access in **Settings > Privacy & security > Microphone*
 Open LemonVox Settings from the tray icon and [connect your server and models](../docs/model-setup.md).
 
 Press **Alt twice** to start and again to stop. **X** cancels. The result is pasted
-wherever your cursor is when processing finishes. Change shortcuts in Settings.
+wherever your cursor is when processing finishes. Change the dictation shortcut in Settings. You can also record
+Alt, Ctrl, or Shift plus Escape to cancel an active dictation. Cancellation by shortcut is off by default.
 
 ## Help and development
 
