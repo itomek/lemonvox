@@ -1,6 +1,6 @@
-lemonvox (0.2.6-1) UNRELEASED; urgency=medium
+lemonvox (0.2.6+git20261211.e9be5c1-1) UNRELEASED; urgency=medium
 
   * Initial source packaging (Closes: #1154613).
   * Add GNOME Shell 51 API compatibility while retaining GNOME 46 support.
 
- -- Tomasz Iniewicz <84wholes_nozzle@icloud.com>  Fri, 11 Dec 2026 10:59:35 -0500
+ -- Tomasz Iniewicz <84wholes_nozzle@icloud.com>  Fri, 11 Dec 2026 11:19:16 -0500
