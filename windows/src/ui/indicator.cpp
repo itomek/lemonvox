@@ -67,7 +67,6 @@ struct ButtonLayout {
     IndicatorButton id;
     Gdiplus::RectF rect;
     std::wstring label;
-    bool glyph;
     bool primary;
 };
 
@@ -75,7 +74,6 @@ struct Layout {
     int width = 0;
     int height = 0;
     float scale = 1.0f;
-    float radius = 0.0f;
     std::vector<ButtonLayout> buttons;
     Gdiplus::RectF meter, spinner, mark, text;
     std::wstring label;
@@ -218,11 +216,10 @@ Layout IndicatorWindow::Impl::compute_layout(float k) const {
         const float width = (out.label.empty() ? 128 : 240) * k, height = 44 * k;
         out.width = static_cast<int>(std::ceil(width));
         out.height = static_cast<int>(std::ceil(height));
-        out.radius = 22 * k;
         for (const IndicatorButton id : ids) {
             const RectF rect = id == IndicatorButton::stop ? RectF(width - 38 * k, 6 * k, 32 * k, 32 * k)
                                                            : RectF(6 * k, 6 * k, 32 * k, 32 * k);
-            out.buttons.push_back({id, rect, indicator_button_label(id, state), true, false});
+            out.buttons.push_back({id, rect, indicator_button_label(id, state), false});
         }
         if (state.mode == IndicatorMode::preparing || state.mode == IndicatorMode::recording) {
             out.meter = RectF((width - 40 * k) / 2, 8 * k, 40 * k, 28 * k);
@@ -257,13 +254,12 @@ Layout IndicatorWindow::Impl::compute_layout(float k) const {
         right -= button_width;
         const bool primary = *it == IndicatorButton::copy || *it == IndicatorButton::action;
         out.buttons.insert(out.buttons.begin(),
-                           {*it, RectF(right, row, button_width, button_height), label, false, primary});
+                           {*it, RectF(right, row, button_width, button_height), label, primary});
         right -= 8 * k;
     }
     out.width = static_cast<int>(std::ceil(width));
     out.height = static_cast<int>(std::ceil(ids.empty() ? out.text.Y + text_height + 14 * k
                                                         : row + button_height + 14 * k));
-    out.radius = 14 * k;
     return out;
 }
 
@@ -273,10 +269,7 @@ void IndicatorWindow::Impl::paint_button(Gdiplus::Graphics &g, const ButtonLayou
     const bool hot = hovered == button.id;
     const bool down = pressed == button.id && hot;
     Gdiplus::GraphicsPath shape;
-    if (button.glyph)
-        shape.AddEllipse(button.rect);
-    else
-        add_round_rect(shape, button.rect, 6 * k);
+    add_round_rect(shape, button.rect, 4 * k);
 
     COLORREF fill = button.primary ? p.accent : p.surface;
     COLORREF ink = button.primary ? p.accent_text : p.text;
@@ -331,7 +324,7 @@ void IndicatorWindow::Impl::paint(Gdiplus::Graphics &g) const {
     const float height = static_cast<float>(layout.height);
 
     Gdiplus::GraphicsPath shape;
-    add_round_rect(shape, Gdiplus::RectF(0.5f, 0.5f, width - 1.0f, height - 1.0f), layout.radius);
+    add_round_rect(shape, Gdiplus::RectF(0.5f, 0.5f, width - 1.0f, height - 1.0f), 8 * k);
     Gdiplus::SolidBrush background(gdip_color(p.background, theme.high_contrast ? 255 : 246));
     g.FillPath(&background, &shape);
     Gdiplus::Pen border(gdip_color(p.border), theme.high_contrast ? 2 * k : 1.0f);
