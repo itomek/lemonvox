@@ -280,7 +280,24 @@ int main() {
     expect(stops == 1 && cancels == 0, "drag triggered a button");
     expect_target_unchanged(indicator, "after drag");
 
-    // Restoring a persisted anchor that is now off-screen clamps into a work area.
+    const auto expect_default_position = [&] {
+        RECT bar{};
+        GetWindowRect(indicator.hwnd(), &bar);
+        expect((bar.left + bar.right) / 2 == (work.left + work.right) / 2 &&
+                   bar.bottom == work.bottom - MulDiv(16, GetDpiForWindow(indicator.hwnd()), 96),
+               "indicator should return to bottom-center of the primary work area");
+    };
+    indicator.set_state(IndicatorState{});
+    indicator.set_state(make(IndicatorMode::recording));
+    expect_default_position();
+    indicator.set_anchor(reported);
+    SendMessageW(indicator.hwnd(), WM_DISPLAYCHANGE, 0, 0);
+    expect_default_position();
+    indicator.set_anchor(reported);
+    SendMessageW(indicator.hwnd(), WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
+    expect_default_position();
+
+    // An off-screen anchor clamps into a work area.
     indicator.set_anchor(POINT{GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 5000,
                                GetSystemMetrics(SM_YVIRTUALSCREEN) - 5000});
     pump_for(100ms);

@@ -54,27 +54,6 @@ CaptureProblem capture_problem(CaptureFailureReason reason) {
     return CaptureProblem::other;
 }
 
-std::wstring g_registry_key = L"Software\\LemonVox";
-
-std::optional<POINT> load_anchor() {
-    DWORD x = 0, y = 0, size = sizeof(DWORD);
-    if (RegGetValueW(HKEY_CURRENT_USER, g_registry_key.c_str(), L"IndicatorX", RRF_RT_REG_DWORD, nullptr, &x, &size) != ERROR_SUCCESS) {
-        return std::nullopt;
-    }
-    size = sizeof(DWORD);
-    if (RegGetValueW(HKEY_CURRENT_USER, g_registry_key.c_str(), L"IndicatorY", RRF_RT_REG_DWORD, nullptr, &y, &size) != ERROR_SUCCESS) {
-        return std::nullopt;
-    }
-    return POINT{static_cast<LONG>(x), static_cast<LONG>(y)};
-}
-
-void save_anchor(POINT point) {
-    const DWORD x = static_cast<DWORD>(point.x);
-    const DWORD y = static_cast<DWORD>(point.y);
-    RegSetKeyValueW(HKEY_CURRENT_USER, g_registry_key.c_str(), L"IndicatorX", REG_DWORD, &x, sizeof(x));
-    RegSetKeyValueW(HKEY_CURRENT_USER, g_registry_key.c_str(), L"IndicatorY", REG_DWORD, &y, sizeof(y));
-}
-
 void open_uri(const wchar_t *uri) {
     ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL);
 }
@@ -224,10 +203,8 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
         if (action == FailureAction::open_microphone_privacy) open_uri(L"ms-settings:privacy-microphone");
         else if (action == FailureAction::open_settings) open_settings();
     };
-    indicator_callbacks.position_changed = [](POINT point) { save_anchor(point); };
     indicator_ = std::make_unique<ui::IndicatorWindow>(std::move(indicator_callbacks));
     if (!indicator_->create(instance_)) return false;
-    indicator_->set_anchor(load_anchor());
 
     ui::TrayCallbacks tray_callbacks;
     tray_callbacks.toggle_dictation = [this] { toggle_dictation(); };
@@ -595,7 +572,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
     if (argv) LocalFree(argv);
     if (registry_key.rfind(L"Software\\", 0) != 0) return 2;
-    g_registry_key = registry_key;
     std::vector<std::uint8_t> sample_wav;
     if (!sample_path.empty() && !FileCapture::load(sample_path, sample_wav)) return 2;
     if (smoke) {

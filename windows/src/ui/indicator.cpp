@@ -436,6 +436,7 @@ void IndicatorWindow::Impl::hide() {
     hovered.reset();
     drag_armed = dragging = false;
     if (GetCapture() == hwnd) ReleaseCapture();
+    anchor.reset();
     ShowWindow(hwnd, SW_HIDE);
 }
 
@@ -606,9 +607,10 @@ LRESULT IndicatorWindow::Impl::handle(UINT message, WPARAM wparam, LPARAM lparam
         }
         return 0;
     case WM_DPICHANGED:
-        if (IsWindowVisible(hwnd)) render(false);
+        if (IsWindowVisible(hwnd)) render(!anchor);
         return 0;
     case WM_DISPLAYCHANGE:
+        anchor.reset();
         if (IsWindowVisible(hwnd)) render(true);
         break;
     case WM_SETTINGCHANGE:
@@ -617,8 +619,9 @@ LRESULT IndicatorWindow::Impl::handle(UINT message, WPARAM wparam, LPARAM lparam
         if (is_theme_change(message, wparam, lparam)) {
             theme = current_theme();
             if (IsWindowVisible(hwnd)) render(false);
-        } else if (message == WM_SETTINGCHANGE && wparam == SPI_SETWORKAREA && IsWindowVisible(hwnd)) {
-            render(true);
+        } else if (message == WM_SETTINGCHANGE && wparam == SPI_SETWORKAREA) {
+            anchor.reset();
+            if (IsWindowVisible(hwnd)) render(true);
         }
         break;
     default: break;
