@@ -65,8 +65,8 @@ private:
     GtkSwitch *debug_ = nullptr;
     GtkLabel *state_ = nullptr;
     std::vector<GtkLabel *> status_labels_;
-    std::vector<AdwActionRow *> health_rows_;
-    std::vector<GtkImage *> health_icons_;
+    AdwActionRow *health_row_ = nullptr;
+    GtkImage *health_icon_ = nullptr;
     GtkButton *start_ = nullptr, *stop_ = nullptr, *cancel_button_ = nullptr, *copy_ = nullptr;
     bool populating_ = true;
     guint save_source_ = 0;

@@ -92,12 +92,13 @@ StatusText catalog_status(const SettingsCatalogResult &result, const std::wstrin
 // Layout in physical pixels for `dpi`. `measure(control, width)` returns the
 // wrapped text height for notes (width > 0) or the single-line text width for
 // buttons (width == 0) in the window font.
+enum class Page { general, models, diagnostics, advanced };
 struct Layout {
     RECT rects[static_cast<int>(SettingsControl::count)] = {};
     SIZE client = {};
     int row_height = 0;
 };
 using MeasureText = std::function<int(SettingsControl control, int width)>;
-Layout compute_layout(int dpi, int line_height, const MeasureText &measure, bool advanced = false);
+Layout compute_layout(int dpi, int line_height, const MeasureText &measure, Page page);
 
 } // namespace lemonvox::win::settings

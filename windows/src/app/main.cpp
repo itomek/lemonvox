@@ -214,11 +214,12 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
     tray_callbacks.menu_will_open = [this] { refresh_tray(); };
     tray_callbacks.copy_last = [this] { copy_last_transcription(); };
     tray_callbacks.open_settings = [this] { open_settings(); };
-    tray_callbacks.open_diagnostics = [this] {
+    const auto open_diagnostics = [this] {
         const std::wstring log = controller_->diagnostics().format();
         MessageBoxW(nullptr, log.empty() ? L"No dictation events yet." : log.c_str(),
             L"LemonVox diagnostics (content-free)", MB_OK | MB_ICONINFORMATION);
     };
+    tray_callbacks.open_diagnostics = open_diagnostics;
     tray_callbacks.quit = [this] { quit(); };
     tray_ = std::make_unique<ui::TrayIcon>(std::move(tray_callbacks));
     if (!tray_->create(instance_)) return false;
@@ -252,6 +253,7 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
     apply_trigger_at_launch();
 
     SettingsServices services;
+    services.open_diagnostics = open_diagnostics;
     setup_ = std::make_unique<lemonvox::ModelSetupClient>(*catalog_transport_, SetupTimers::schedule,
         [this](lemonvox::ModelSetupClient::Snapshot view) {
             if (setup_catalog_done_) {

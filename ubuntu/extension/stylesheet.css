@@ -1,4 +1,4 @@
-/* Layout only: native GNOME Shell theme supplies color, contrast and motion. */
+/* Native Shell surfaces with a contrasting waveform on light and dark tiles. */
 .lemonvox-bar {
     spacing: 8px;
     padding: 8px 12px;
@@ -7,4 +7,39 @@
 
 .lemonvox-status {
     min-width: 10em;
+}
+
+.lemonvox-tile {
+    padding: 0;
+    border-radius: 10px;
+}
+
+.lemonvox-waveform {
+    spacing: 2px;
+}
+
+.lemonvox-wave {
+    width: 3px;
+    border-radius: 2px;
+    background-color: #3584e4;
+}
+
+.lemonvox-divider {
+    background-color: rgba(128, 128, 128, 0.9);
+    opacity: 0.3;
+}
+
+.lemonvox-finish, .button.lemonvox-cancel {
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    border-radius: 14px;
+}
+
+.lemonvox-finish:hover {
+    background-color: rgba(128, 128, 128, 0.25);
+}
+
+.button.lemonvox-cancel {
+    border: 1px solid rgba(128, 128, 128, 0.45);
 }

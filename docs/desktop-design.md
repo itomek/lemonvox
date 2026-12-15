@@ -5,6 +5,18 @@ and GNOME/Adwaita presentation. Native controls, typography, window chrome,
 spacing, semantic colors and accessibility conventions remain platform-specific.
 This comparison supports [#99](https://github.com/itomek/lemonvox/issues/99).
 
+## Default layout
+
+Settings opens on General. The sidebar lists General, Models & Providers,
+Diagnostics and Advanced in that order. Server status stays below the selected
+page. Models & Providers places the cleanup prompt above model setup.
+
+The active dictation bar uses a 120 × 32 tile in a 128 × 40 panel, in logical
+units. Cancel overlaps the upper right corner. Recording shows a microphone,
+five bars, a divider and Finish. Processing keeps the microphone and replaces
+the waveform with a spinner. Ubuntu uses a static waveform because the Shell
+extension receives recording state without audio levels.
+
 ## Product contract
 
 | Surface | Common meaning | Native differences to retain |

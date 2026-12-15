@@ -174,7 +174,7 @@ int wmain(int argc, wchar_t **argv) {
                 settings.set_server_health(LV_SERVER_HEALTH_CONNECTED);
                 pump(500);
                 const UINT dpi = GetDpiForWindow(settings.hwnd());
-                std::printf("Windows native synthetic fixture; theme=%s; dpi=%u; scale=%u%%; current Settings is one combined form, not separate General/Models pages.\n",
+                std::printf("Windows native synthetic fixture; theme=%s; dpi=%u; scale=%u%%; Settings with category sidebar.\n",
                     settings.dark_mode_active() ? "system-dark" : "system-light-or-high-contrast", dpi, dpi * 100 / 96);
                 if (GetForegroundWindow() != settings.hwnd()) {
                     std::fprintf(stderr, "BLOCKED: Settings could not become foreground; refusing unrelated desktop pixels.\n");

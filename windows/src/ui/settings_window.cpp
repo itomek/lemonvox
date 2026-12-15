@@ -24,6 +24,7 @@ using settings::TriggerChoices;
 
 constexpr wchar_t kClassName[] = L"LemonVoxSettingsWindow";
 constexpr wchar_t kTitle[] = L"LemonVox Settings";
+constexpr const wchar_t *kCategories[] = {L"General", L"Models & Providers", L"Diagnostics", L"Advanced"};
 constexpr int kControlCount = static_cast<int>(SettingsControl::count);
 constexpr DWORD kWindowStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 constexpr DWORD kWindowExStyle = WS_EX_CONTROLPARENT;
@@ -35,7 +36,7 @@ constexpr GUID kLiveSettingProperty = {0xc12bcd8e, 0x2a8e, 0x4950, {0x8a, 0xe7, 
 // PROPID_ACC_DESCRIPTION; oleacc.lib does not export the PROPID_ACC_* GUIDs.
 constexpr GUID kDescriptionProperty = {0x4d48dfe4, 0xbd3f, 0x491f, {0xa6, 0x48, 0x49, 0x2d, 0x6f, 0x20, 0xc5, 0x88}};
 
-enum class Kind { label, note, edit, multiline, recorder, combo, button, default_button };
+enum class Kind { label, note, edit, multiline, recorder, combo, categories, button, default_button };
 
 struct Spec {
     const wchar_t *text;
@@ -63,20 +64,23 @@ constexpr Spec kSpecs[kControlCount] = {
     {L"Cleanup &prompt", Kind::label},
     {L"", Kind::multiline},
     {L"Reset to &default", Kind::button},
-    {L"S&hortcut", Kind::label},
+    {L"Dictation s&hortcut", Kind::label},
     {L"", Kind::combo},
     {L"&Custom shortcut", Kind::label},
     {L"", Kind::recorder},
-    {L"Cancel &dictation", Kind::label},
+    {L"Ca&ncellation shortcut", Kind::label},
     {L"", Kind::recorder},
     {L"Clear", Kind::button},
     {L"&Microphone", Kind::label},
     {L"", Kind::combo},
     {L"Microphone pri&vacy settings\u2026", Kind::button},
-    {L"&Advanced…", Kind::button},
+    {L"", Kind::categories},
     {L"", Kind::note},
     {L"", Kind::note},
     {L"", Kind::note},
+    {L"Review recent dictation events without audio, transcripts or cleanup prompts.", Kind::note},
+    {L"&Open diagnostics", Kind::button},
+    {L"Appearance\nLemonVox follows your Windows light or dark theme.", Kind::note},
 };
 
 bool system_prefers_dark() {
@@ -174,6 +178,7 @@ public:
             monitor.rcWork.top + 32, 320, 240, nullptr, nullptr, instance_, this);
         if (!hwnd_) return;
         dpi_ = static_cast<int>(GetDpiForWindow(hwnd_));
+        page_ = settings::Page::general;
         create_controls();
         update_font();
         populate(current);
@@ -181,10 +186,10 @@ public:
         set_server_health(server_health_);
         apply_theme();
         apply_layout(true, nullptr);
-        saved_focus_ = control(SettingsControl::endpoint_edit);
+        saved_focus_ = control(SettingsControl::categories);
         ShowWindow(hwnd_, SW_SHOWNORMAL);
         bring_forward();
-        SetFocus(control(SettingsControl::endpoint_edit));
+        SetFocus(control(SettingsControl::categories));
         refresh();
     }
 
@@ -267,6 +272,10 @@ private:
                 window_class = WC_COMBOBOXW;
                 style |= WS_TABSTOP | WS_GROUP | WS_VSCROLL | CBS_DROPDOWNLIST;
                 break;
+            case Kind::categories:
+                window_class = WC_LISTBOXW;
+                style |= WS_TABSTOP | WS_GROUP | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS;
+                break;
             case Kind::button:
                 window_class = WC_BUTTONW;
                 style |= WS_TABSTOP | WS_GROUP | BS_PUSHBUTTON;
@@ -280,6 +289,18 @@ private:
             controls_[index] = CreateWindowExW(ex_style, window_class, spec.text, style, 0, 0, 10, 10, hwnd_,
                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance_, nullptr);
         }
+        // Keep stable control IDs while tabbing through the prompt before the setup actions.
+        HWND previous = control(SettingsControl::reset_prompt_button);
+        for (const auto id : {SettingsControl::install_asr_button, SettingsControl::install_cleanup_button,
+                 SettingsControl::cancel_install_button}) {
+            SetWindowPos(control(id), previous, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            previous = control(id);
+        }
+        const HWND categories = control(SettingsControl::categories);
+        for (const auto *name : kCategories)
+            SendMessageW(categories, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+        SendMessageW(categories, LB_SETCURSEL, 0, 0);
+        EnableWindow(control(SettingsControl::diagnostics_button), services_.open_diagnostics ? TRUE : FALSE);
         SetWindowSubclass(control(SettingsControl::recorder_edit), &Impl::recorder_proc, kSubclassId,
             reinterpret_cast<DWORD_PTR>(this));
         SetWindowSubclass(control(SettingsControl::cancellation_recorder_edit), &Impl::recorder_proc, kSubclassId,
@@ -319,6 +340,8 @@ private:
         polite.lVal = 1;
         services->SetHwndProp(control(SettingsControl::status), static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
             kLiveSettingProperty, polite);
+        services->SetHwndPropStr(control(SettingsControl::categories), static_cast<DWORD>(OBJID_CLIENT),
+            CHILDID_SELF, kDescriptionProperty, L"Settings categories. Use arrow keys to select a page.");
         services->SetHwndPropStr(control(SettingsControl::endpoint_edit), static_cast<DWORD>(OBJID_CLIENT),
             CHILDID_SELF, kDescriptionProperty, kSpecs[static_cast<int>(SettingsControl::endpoint_hint)].text);
         services->SetHwndPropStr(control(SettingsControl::cleanup_combo), static_cast<DWORD>(OBJID_CLIENT),
@@ -338,7 +361,7 @@ private:
         MSAAPROPID description = kDescriptionProperty;
         acc_services_->ClearHwndProps(control(SettingsControl::status), static_cast<DWORD>(OBJID_CLIENT),
             CHILDID_SELF, &live, 1);
-        for (const auto which : {SettingsControl::endpoint_edit, SettingsControl::cleanup_combo,
+        for (const auto which : {SettingsControl::categories, SettingsControl::endpoint_edit, SettingsControl::cleanup_combo,
                  SettingsControl::recorder_edit, SettingsControl::cancellation_recorder_edit}) {
             acc_services_->ClearHwndProps(control(which), static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
                 &description, 1);
@@ -550,7 +573,7 @@ public:
                  SettingsControl::cancellation_recorder_edit, SettingsControl::cancellation_clear_button}) {
             EnableWindow(control(control_id), editable ? TRUE : FALSE);
         }
-        if (!editable && recorder_focused) SetFocus(control(SettingsControl::endpoint_edit));
+        if (!editable && recorder_focused) SetFocus(control(SettingsControl::categories));
     }
 
 private:
@@ -675,6 +698,7 @@ private:
         SelectObject(dc, old);
         ReleaseDC(hwnd_, dc);
         line_height_ = text_metrics.tmHeight > 0 ? text_metrics.tmHeight : MulDiv(16, dpi_, 96);
+        SendMessageW(control(SettingsControl::categories), LB_SETITEMHEIGHT, 0, line_height_ + MulDiv(16, dpi_, 96));
     }
 
     int measure(SettingsControl which, int width) const {
@@ -692,7 +716,7 @@ private:
 
     void apply_layout(bool center, const RECT *suggested) {
         const settings::Layout layout = settings::compute_layout(dpi_, line_height_,
-            [this](SettingsControl which, int width) { return measure(which, width); }, advanced_);
+            [this](SettingsControl which, int width) { return measure(which, width); }, page_);
         const HDWP batch = BeginDeferWindowPos(kControlCount);
         HDWP positions = batch;
         for (int index = 0; index < kControlCount; ++index) {
@@ -759,7 +783,7 @@ private:
                 switch (kSpecs[index].kind) {
                 case Kind::edit: case Kind::recorder: case Kind::combo: theme = L"DarkMode_CFD"; break;
                 case Kind::multiline: case Kind::button: case Kind::default_button: theme = L"DarkMode_Explorer"; break;
-                case Kind::label: case Kind::note: break;
+                case Kind::categories: case Kind::label: case Kind::note: break;
                 }
             }
             if (kSpecs[index].kind == Kind::label || kSpecs[index].kind == Kind::note) continue;
@@ -796,6 +820,16 @@ private:
     void on_command(int id, WORD code) {
         if (id == IDOK) { save(); return; }
         if (id == IDCANCEL) { destroy(); return; }
+        if (id == settings_control_id(SettingsControl::categories)) {
+            if (code == LBN_SELCHANGE) {
+                const auto index = SendMessageW(control(SettingsControl::categories), LB_GETCURSEL, 0, 0);
+                if (index != LB_ERR) {
+                    page_ = static_cast<settings::Page>(index);
+                    apply_layout(false, nullptr);
+                }
+            }
+            return;
+        }
         if (!populating_ && (code == CBN_SELCHANGE || code == EN_KILLFOCUS)) {
             // Shortcut selection is committed after on_shortcut_command updates trigger_.
             if (id != settings_control_id(SettingsControl::shortcut_combo)) save();
@@ -803,8 +837,8 @@ private:
         if (!populating_ && code == EN_CHANGE && (id == settings_control_id(SettingsControl::endpoint_edit)
                 || id == settings_control_id(SettingsControl::prompt_edit))) SetTimer(hwnd_, 2, 350, nullptr);
         switch (static_cast<SettingsControl>(id - 1000)) {
-        case SettingsControl::advanced_button:
-            if (code == BN_CLICKED) { advanced_ = !advanced_; apply_layout(false, nullptr); }
+        case SettingsControl::diagnostics_button:
+            if (code == BN_CLICKED && services_.open_diagnostics) services_.open_diagnostics();
             break;
         case SettingsControl::install_asr_button:
             if (code == BN_CLICKED) install_model(ModelRole::transcription);
@@ -866,6 +900,19 @@ private:
 
     LRESULT handle(UINT message, WPARAM wparam, LPARAM lparam) {
         switch (message) {
+        case WM_DRAWITEM: {
+            const auto &item = *reinterpret_cast<const DRAWITEMSTRUCT *>(lparam);
+            if (item.hwndItem != control(SettingsControl::categories) || item.itemID >= std::size(kCategories)) break;
+            const bool selected = (item.itemState & ODS_SELECTED) != 0;
+            FillRect(item.hDC, &item.rcItem, selected ? GetSysColorBrush(COLOR_HIGHLIGHT) : field_brush_);
+            SetTextColor(item.hDC, selected ? GetSysColor(COLOR_HIGHLIGHTTEXT) : text_);
+            SetBkMode(item.hDC, TRANSPARENT);
+            RECT rect = item.rcItem;
+            rect.left += MulDiv(14, dpi_, 96);
+            DrawTextW(item.hDC, kCategories[item.itemID], -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+            if (item.itemState & ODS_FOCUS) DrawFocusRect(item.hDC, &item.rcItem);
+            return TRUE;
+        }
         case WM_COMMAND:
             on_command(LOWORD(wparam), HIWORD(wparam));
             return 0;
@@ -1039,7 +1086,7 @@ private:
     bool suspended_ = false;
     bool shortcuts_editable_ = true;
     bool populating_ = false;
-    bool advanced_ = false;
+    settings::Page page_ = settings::Page::general;
     std::uint64_t generation_ = 0;
     std::wstring last_endpoint_;
     StatusText status_;
