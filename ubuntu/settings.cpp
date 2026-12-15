@@ -149,19 +149,11 @@ AdwEntryRow *entry(AdwPreferencesGroup *parent, const char *title, const std::st
     gtk_editable_set_text(GTK_EDITABLE(row), value.c_str());
     adw_preferences_group_add(parent, GTK_WIDGET(row)); return row;
 }
-AdwPreferencesPage *page(AdwPreferencesWindow *window, const char *title, const char *icon,
-    std::vector<AdwActionRow *> &health_rows, std::vector<GtkImage *> &health_icons) {
+AdwPreferencesPage *page(GtkStack *stack, const char *name, const char *title) {
     auto *p = ADW_PREFERENCES_PAGE(adw_preferences_page_new());
-    adw_preferences_page_set_title(p, title); adw_preferences_page_set_name(p, title); adw_preferences_page_set_icon_name(p, icon);
-    auto *health_group = group(p, "Server connection");
-    auto *row = ADW_ACTION_ROW(adw_action_row_new());
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Checking server API…");
-    auto *indicator = GTK_IMAGE(gtk_image_new_from_icon_name("network-server-symbolic"));
-    gtk_widget_add_css_class(GTK_WIDGET(indicator), "dim-label");
-    adw_action_row_add_prefix(row, GTK_WIDGET(indicator));
-    adw_preferences_group_add(health_group, GTK_WIDGET(row));
-    health_rows.push_back(row); health_icons.push_back(indicator);
-    adw_preferences_window_add(window, p); return p;
+    adw_preferences_page_set_title(p, title);
+    gtk_stack_add_titled(stack, GTK_WIDGET(p), name, title);
+    return p;
 }
 AdwComboRow *combo(AdwPreferencesGroup *parent, const char *title) {
     auto *row = ADW_COMBO_ROW(adw_combo_row_new());
@@ -171,20 +163,78 @@ AdwComboRow *combo(AdwPreferencesGroup *parent, const char *title) {
 }
 SettingsWindow::SettingsWindow(GtkApplication *app, Settings settings, Save save, Refresh refresh, std::function<void()> open_log, std::function<void(const std::string &)> control, Install install, std::function<void()> cancel_install)
     : settings_(std::move(settings)), save_(std::move(save)), refresh_(std::move(refresh)), install_(std::move(install)), cancel_install_(std::move(cancel_install)) {
-    window_ = GTK_WINDOW(adw_preferences_window_new());
+    window_ = GTK_WINDOW(adw_window_new());
     g_object_ref_sink(window_);
     gtk_window_set_application(window_, app);
     gtk_window_set_title(window_, "LemonVox Settings");
-    gtk_window_set_default_size(window_, 680, 680);
+    gtk_window_set_default_size(window_, 840, 690);
     gtk_window_set_hide_on_close(window_, TRUE);
-    auto *preferences = ADW_PREFERENCES_WINDOW(window_);
-    auto *general = page(preferences, "General", "preferences-system-symbolic", health_rows_, health_icons_);
-    auto *interaction = group(general, "Dictation", "Stop finishes the recording. Cancel discards it. Use a key combination; Alt twice is unavailable.");
+    auto *root = GTK_BOX(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0));
+    adw_window_set_content(ADW_WINDOW(window_), GTK_WIDGET(root));
+    gtk_box_append(root, adw_header_bar_new());
+    auto *body = GTK_BOX(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0));
+    gtk_box_append(root, GTK_WIDGET(body));
+    auto *sidebar = gtk_stack_sidebar_new();
+    auto *pages = GTK_STACK(gtk_stack_new());
+    gtk_stack_sidebar_set_stack(GTK_STACK_SIDEBAR(sidebar), pages);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(sidebar), GTK_ACCESSIBLE_PROPERTY_LABEL, "Settings categories", -1);
+    // Arrow keys select categories. Tab should enter the current page without
+    // selecting every remaining row in GtkStackSidebar's list.
+    auto *navigation = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(navigation, GTK_PHASE_CAPTURE);
+    g_signal_connect(navigation, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey *, guint key,
+        guint, GdkModifierType modifiers, gpointer data) -> gboolean {
+        if (key != GDK_KEY_Tab || (modifiers & gtk_accelerator_get_default_mod_mask())) return FALSE;
+        return gtk_widget_child_focus(gtk_stack_get_visible_child(GTK_STACK(data)), GTK_DIR_TAB_FORWARD);
+    }), pages);
+    gtk_widget_add_controller(sidebar, navigation);
+    gtk_widget_set_size_request(sidebar, 180, -1);
+    gtk_box_append(body, sidebar);
+    gtk_box_append(body, gtk_separator_new(GTK_ORIENTATION_VERTICAL));
+    auto *content = GTK_BOX(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0));
+    gtk_box_append(body, GTK_WIDGET(content));
+    gtk_widget_set_hexpand(GTK_WIDGET(pages), TRUE);
+    gtk_widget_set_vexpand(GTK_WIDGET(pages), TRUE);
+    gtk_box_append(content, GTK_WIDGET(pages));
+    gtk_box_append(content, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    health_row_ = ADW_ACTION_ROW(adw_action_row_new());
+    health_icon_ = GTK_IMAGE(gtk_image_new_from_icon_name("network-server-symbolic"));
+    adw_action_row_add_prefix(health_row_, GTK_WIDGET(health_icon_));
+    auto *footer = GTK_LIST_BOX(gtk_list_box_new());
+    gtk_list_box_set_selection_mode(footer, GTK_SELECTION_NONE);
+    gtk_widget_set_focusable(GTK_WIDGET(health_row_), FALSE);
+    gtk_list_box_append(footer, GTK_WIDGET(health_row_));
+    gtk_box_append(content, GTK_WIDGET(footer));
+    health(LV_SERVER_HEALTH_CHECKING);
+
+    auto *general = page(pages, "General", "General");
+    auto *interaction = group(general, "Shortcuts", "Use a key combination. GNOME Wayland does not support double-tap shortcuts.");
+    toggle_ = entry(interaction, "Dictation shortcut", settings_.toggle_shortcut);
+    cancel_ = entry(interaction, "Cancellation shortcut", settings_.cancel_shortcut);
+    auto *single_tap = ADW_ACTION_ROW(adw_action_row_new());
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(single_tap), "Single tap modifier unavailable");
+    adw_action_row_set_subtitle(single_tap, "GNOME Wayland currently delivers key combinations only. Standalone modifier taps require additional compositor support.");
+    adw_preferences_group_add(interaction, GTK_WIDGET(single_tap));
+    auto *appearance = group(general, "Appearance");
+    appearance_ = combo(appearance, "Theme");
+    const char *themes[] = {"Auto", "Light", "Dark", nullptr};
+    auto *theme_model = gtk_string_list_new(themes);
+    adw_combo_row_set_model(appearance_, G_LIST_MODEL(theme_model)); g_object_unref(theme_model);
+    adw_combo_row_set_selected(appearance_, settings_.appearance == "dark" ? 2 : settings_.appearance == "light" ? 1 : 0);
+    auto *version = ADW_ACTION_ROW(adw_action_row_new());
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(version), "LemonVox");
+#ifdef LEMONVOX_VERSION
+    adw_action_row_set_subtitle(version, "Version " LEMONVOX_VERSION " · Build " LEMONVOX_BUILD " · Ubuntu GNOME Wayland");
+#else
+    adw_action_row_set_subtitle(version, "Development build · Ubuntu GNOME Wayland");
+#endif
+    adw_preferences_group_add(appearance, GTK_WIDGET(version));
+    auto *dictation = group(general, "Dictation", "Stop finishes the recording. Cancel discards it.");
     state_ = GTK_LABEL(gtk_label_new("Ready. Start here or use the LemonVox desktop extension."));
     gtk_label_set_wrap(state_, TRUE);
     gtk_widget_set_margin_start(GTK_WIDGET(state_), 12); gtk_widget_set_margin_end(GTK_WIDGET(state_), 12);
     gtk_widget_set_margin_top(GTK_WIDGET(state_), 12); gtk_widget_set_margin_bottom(GTK_WIDGET(state_), 6);
-    adw_preferences_group_add(interaction, GTK_WIDGET(state_));
+    adw_preferences_group_add(dictation, GTK_WIDGET(state_));
     auto *controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_set_margin_start(controls, 12); gtk_widget_set_margin_end(controls, 12);
     gtk_widget_set_margin_bottom(controls, 12);
@@ -200,42 +250,24 @@ SettingsWindow::SettingsWindow(GtkApplication *app, Settings settings, Save save
     start_ = button("Start", "Toggle"); stop_ = button("Stop", "Stop");
     cancel_button_ = button("Cancel", "Cancel"); copy_ = button("Copy Last Transcription", "CopyLastTranscription");
     button("Quit", "Quit");
-    adw_preferences_group_add(interaction, controls);
+    adw_preferences_group_add(dictation, controls);
     gtk_widget_set_sensitive(GTK_WIDGET(stop_), FALSE);
     gtk_widget_set_sensitive(GTK_WIDGET(cancel_button_), FALSE);
     gtk_widget_set_sensitive(GTK_WIDGET(copy_), FALSE);
-    toggle_ = entry(interaction, "Dictation shortcut", settings_.toggle_shortcut);
-    cancel_ = entry(interaction, "Cancellation shortcut", settings_.cancel_shortcut);
-    auto *single_tap = ADW_ACTION_ROW(adw_action_row_new());
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(single_tap), "Single tap modifier unavailable");
-    adw_action_row_set_subtitle(single_tap, "GNOME Wayland currently delivers key combinations only. Standalone modifier taps require additional compositor support.");
-    adw_preferences_group_add(interaction, GTK_WIDGET(single_tap));
     auto *target = ADW_ACTION_ROW(adw_action_row_new());
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(target), "Text destination");
     adw_action_row_set_subtitle(target, "The GNOME extension pastes once at current keyboard focus when processing finishes. Copy is available if paste cannot be dispatched.");
-    adw_preferences_group_add(interaction, GTK_WIDGET(target));
-    auto *appearance = group(general, "Appearance");
-    appearance_ = combo(appearance, "Theme");
-    const char *themes[] = {"Auto", "Light", "Dark", nullptr};
-    auto *theme_model = gtk_string_list_new(themes);
-    adw_combo_row_set_model(appearance_, G_LIST_MODEL(theme_model)); g_object_unref(theme_model);
-    adw_combo_row_set_selected(appearance_, settings_.appearance == "dark" ? 2 : settings_.appearance == "light" ? 1 : 0);
-    auto *version = ADW_ACTION_ROW(adw_action_row_new());
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(version), "LemonVox");
-#ifdef LEMONVOX_VERSION
-    adw_action_row_set_subtitle(version, "Version " LEMONVOX_VERSION " · Build " LEMONVOX_BUILD " · Ubuntu GNOME Wayland");
-#else
-    adw_action_row_set_subtitle(version, "Development build · Ubuntu GNOME Wayland");
-#endif
-    adw_preferences_group_add(appearance, GTK_WIDGET(version));
-    auto *models_page = page(preferences, "Models", "audio-input-microphone-symbolic", health_rows_, health_icons_);
+    adw_preferences_group_add(dictation, GTK_WIDGET(target));
+    auto *models_page = page(pages, "Models", "Models & Providers");
     auto *connection = group(models_page, "Server connection", "Local and remote HTTP/HTTPS endpoints are supported. The separate server manages models, providers and credentials; models marked remote provider send text through that configured provider.");
     endpoint_ = entry(connection, "API endpoint", settings_.endpoint);
     auto *refresh_button = gtk_button_new_with_label("Refresh models");
     g_signal_connect(refresh_button, "clicked", G_CALLBACK(refresh_clicked), this);
-    adw_preferences_group_add(connection, refresh_button);
+    gtk_widget_set_valign(refresh_button, GTK_ALIGN_CENTER);
+    adw_entry_row_add_suffix(endpoint_, refresh_button);
     asr_ = combo(connection, "Transcription model"); cleanup_ = combo(connection, "Cleanup model");
-    auto *advanced_page = page(preferences, "Advanced", "preferences-other-symbolic", health_rows_, health_icons_);
+    auto *diagnostics_page = page(pages, "Diagnostics", "Diagnostics");
+    auto *advanced_page = page(pages, "Advanced", "Advanced");
     auto *advanced = group(advanced_page, "Cleanup execution", "Lemonade thinking off explicitly disables reasoning. Compatible servers omit Lemonade-specific options; their thinking behavior is controlled by the server.");
     execution_ = combo(advanced, "API and thinking behavior");
     const char *execution_modes[] = {"Compatible server · server default", "Lemonade · thinking off", "Lemonade · server default", nullptr};
@@ -254,6 +286,23 @@ SettingsWindow::SettingsWindow(GtkApplication *app, Settings settings, Save save
     };
     g_signal_connect(asr_, "notify::selected", G_CALLBACK(selected_state), this);
     g_signal_connect(cleanup_, "notify::selected", G_CALLBACK(selected_state), this);
+    auto *prompt_group = group(models_page, "Cleanup prompt", "API and thinking behavior are available in Advanced. Settings apply to the next dictation session.");
+    auto *scroller = gtk_scrolled_window_new();
+    gtk_widget_set_size_request(scroller, -1, 110);
+    prompt_ = GTK_TEXT_VIEW(gtk_text_view_new());
+    gtk_text_view_set_wrap_mode(prompt_, GTK_WRAP_WORD_CHAR);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(prompt_), GTK_ACCESSIBLE_PROPERTY_LABEL, "Cleanup prompt", -1);
+    gtk_text_view_set_left_margin(prompt_, 12); gtk_text_view_set_right_margin(prompt_, 12);
+    gtk_text_view_set_top_margin(prompt_, 12); gtk_text_view_set_bottom_margin(prompt_, 12);
+    gtk_text_buffer_set_text(gtk_text_view_get_buffer(prompt_), settings_.cleanup_prompt.c_str(), -1);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), GTK_WIDGET(prompt_));
+    adw_preferences_group_add(prompt_group, scroller);
+    auto *reset_prompt = gtk_button_new_with_label("Reset prompt to default");
+    g_signal_connect(reset_prompt, "clicked", G_CALLBACK(+[](GtkButton *, gpointer data) {
+        auto &self = *static_cast<SettingsWindow *>(data);
+        gtk_text_buffer_set_text(gtk_text_view_get_buffer(self.prompt_), lv_cleanup_default_prompt(), -1);
+    }), this);
+    adw_preferences_group_add(prompt_group, reset_prompt);
     auto *setup = group(models_page, "Model setup", "The inference server downloads and stores model files. A download may be several GB. Loading an already installed model uses memory, usually at first inference. Setup never installs the server itself.");
     auto *setup_actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     install_asr_ = GTK_BUTTON(gtk_button_new_with_label("Set up transcription…"));
@@ -269,24 +318,6 @@ SettingsWindow::SettingsWindow(GtkApplication *app, Settings settings, Save save
     }), this);
     gtk_widget_set_sensitive(GTK_WIDGET(cancel_install_button_), FALSE);
     adw_preferences_group_add(setup, setup_actions);
-    auto *prompt_group = group(models_page, "Cleanup prompt", "API and thinking behavior are available in Advanced. Settings apply to the next dictation session.");
-    auto *scroller = gtk_scrolled_window_new();
-    gtk_widget_set_size_request(scroller, -1, 150);
-    prompt_ = GTK_TEXT_VIEW(gtk_text_view_new());
-    gtk_text_view_set_wrap_mode(prompt_, GTK_WRAP_WORD_CHAR);
-    gtk_accessible_update_property(GTK_ACCESSIBLE(prompt_), GTK_ACCESSIBLE_PROPERTY_LABEL, "Cleanup prompt", -1);
-    gtk_text_view_set_left_margin(prompt_, 12); gtk_text_view_set_right_margin(prompt_, 12);
-    gtk_text_view_set_top_margin(prompt_, 12); gtk_text_view_set_bottom_margin(prompt_, 12);
-    gtk_text_buffer_set_text(gtk_text_view_get_buffer(prompt_), settings_.cleanup_prompt.c_str(), -1);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), GTK_WIDGET(prompt_));
-    adw_preferences_group_add(prompt_group, scroller);
-    auto *reset_prompt = gtk_button_new_with_label("Reset prompt to default");
-    g_signal_connect(reset_prompt, "clicked", G_CALLBACK(+[](GtkButton *, gpointer data) {
-        auto &self = *static_cast<SettingsWindow *>(data);
-        gtk_text_buffer_set_text(gtk_text_view_get_buffer(self.prompt_), lv_cleanup_default_prompt(), -1);
-    }), this);
-    adw_preferences_group_add(prompt_group, reset_prompt);
-    auto *diagnostics_page = page(preferences, "Diagnostics", "dialog-information-symbolic", health_rows_, health_icons_);
     auto *logging = group(diagnostics_page, "Private diagnostics", "Logs contain event categories, HTTP status, cleanup duration and token counts. Audio, transcripts, prompts, endpoint URLs and model responses are never logged.");
     auto *debug_row = ADW_ACTION_ROW(adw_action_row_new());
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(debug_row), "Debug traces");
@@ -328,14 +359,12 @@ void SettingsWindow::health(LVServerHealthStatus status) {
     const char *detail = status == LV_SERVER_HEALTH_DISCONNECTED ?
         "Run Lemonade or another OpenAI-compatible server separately, then check the saved endpoint. "
         "Audio transcription, chat completions and supported model-discovery metadata are required." : "";
-    for (std::size_t i = 0; i < health_rows_.size(); ++i) {
-        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(health_rows_[i]), title);
-        adw_action_row_set_subtitle(health_rows_[i], detail);
-        auto *icon = GTK_WIDGET(health_icons_[i]);
-        for (const char *style : {"dim-label", "success", "error"}) gtk_widget_remove_css_class(icon, style);
-        gtk_widget_add_css_class(icon, status == LV_SERVER_HEALTH_CONNECTED ? "success" :
-            status == LV_SERVER_HEALTH_DISCONNECTED ? "error" : "dim-label");
-    }
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(health_row_), title);
+    adw_action_row_set_subtitle(health_row_, detail);
+    auto *icon = GTK_WIDGET(health_icon_);
+    for (const char *style : {"dim-label", "success", "error"}) gtk_widget_remove_css_class(icon, style);
+    gtk_widget_add_css_class(icon, status == LV_SERVER_HEALTH_CONNECTED ? "success" :
+        status == LV_SERVER_HEALTH_DISCONNECTED ? "error" : "dim-label");
 }
 void SettingsWindow::state(const std::string &text, bool recording, bool active, bool has_result, bool has_last_transcription) {
     gtk_label_set_text(state_, text.c_str());

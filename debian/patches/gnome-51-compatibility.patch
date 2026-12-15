@@ -69,7 +69,7 @@ Last-Update: 2026-11-20
 
 --- a/ubuntu/tests/settings_atspi_test.py
 +++ b/ubuntu/tests/settings_atspi_test.py
-@@ -71,7 +71,7 @@
+@@ -74,7 +74,7 @@
      c = configparser.ConfigParser(interpolation=None); c.read(path); return c['Settings']
 
  def key(keyval):
@@ -80,10 +80,10 @@ Last-Update: 2026-11-20
 
 --- a/ubuntu/extension/ui.js
 +++ b/ubuntu/extension/ui.js
-@@ -79,7 +79,7 @@
-         this.actor.add_child(this._cancel);
-         this.actor.add_child(this._copy);
-         this.actor.add_child(this._settings);
+@@ -105,7 +105,7 @@
+             this._recovery.add_child(child);
+         this.actor.add_child(this._recovery);
+         this.actor.add_child(this._panel);
 -        Main.layoutManager.addChrome(this.actor, {affectsInputRegion: true, trackFullscreen: true});
 +        Main.layoutManager.addChrome(this.actor, {trackFullscreen: true});
          this._monitorSignal = Main.layoutManager.connect('monitors-changed', () => this._position());

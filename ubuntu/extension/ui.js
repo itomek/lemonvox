@@ -63,29 +63,48 @@ export class SpeechBar {
         this._actions = actions;
         this._snapshot = {state: 'unavailable', message: '', result: '', palette: '', error: false};
         this.actor = new St.BoxLayout({
-            // popup-menu-content supplies the active Shell theme's semantic
-            // surface, contrast, border and shadow on both Yaru light/dark.
-            style_class: 'popup-menu-content lemonvox-bar',
             reactive: false,
             can_focus: false,
             accessible_name: 'LemonVox dictation controls',
         });
-        this._label = new St.Label({style_class: 'lemonvox-status', y_align: Clutter.ActorAlign.CENTER});
-        this._microphone = new St.Icon({icon_name: 'audio-input-microphone-symbolic', icon_size: 16});
+        // Keep the attached Cancel inside the input region, above the tile and Finish.
+        this._panel = new St.Widget({layout_manager: new Clutter.FixedLayout()});
+        this._tile = new St.Widget({style_class: 'popup-menu-content lemonvox-tile'});
+        this._microphone = new St.Icon({icon_name: 'audio-input-microphone-symbolic', icon_size: 14});
         this._spinner = new Spinner(16, {hideOnStop: true});
-        this._stop = semanticButton(new St.Icon({icon_name: 'media-playback-stop-symbolic', icon_size: 16}),
-            'Stop recording', () => this._actions.stop());
-        this._cancel = semanticButton(new St.Icon({icon_name: 'window-close-symbolic', icon_size: 16}),
+        this._waveform = new St.BoxLayout({style_class: 'lemonvox-waveform'});
+        // The Shell receives recording state, not audio samples. Use a static waveform glyph.
+        for (const height of [8, 12, 14, 12, 8]) {
+            this._waveform.add_child(new St.Widget({
+                style: `height: ${height}px;`,
+                y_align: Clutter.ActorAlign.CENTER,
+                style_class: 'lemonvox-wave',
+            }));
+        }
+        this._divider = new St.Widget({style_class: 'lemonvox-divider'});
+        this._stop = semanticButton(new St.Icon({icon_name: 'media-playback-stop-symbolic', icon_size: 12}),
+            'Finish recording', () => this._actions.stop());
+        this._stop.style_class = 'lemonvox-finish';
+        this._cancel = semanticButton(new St.Icon({icon_name: 'window-close-symbolic', icon_size: 10}),
             'Cancel dictation', () => this._actions.cancel());
+        this._cancel.add_style_class_name('lemonvox-cancel');
+        for (const child of [this._tile, this._microphone, this._waveform, this._spinner,
+            this._divider, this._stop, this._cancel])
+            this._panel.add_child(child);
+        this._theme = St.ThemeContext.get_for_stage(global.stage);
+        this._scaleSignal = this._theme.connect('notify::scale-factor', () => this._layoutPanel());
+        this._layoutPanel();
+
+        this._recovery = new St.BoxLayout({style_class: 'popup-menu-content lemonvox-bar'});
+        this._label = new St.Label({style_class: 'lemonvox-status', y_align: Clutter.ActorAlign.CENTER});
+        this._dismiss = semanticButton(new St.Icon({icon_name: 'window-close-symbolic', icon_size: 16}),
+            'Dismiss error', () => this._actions.cancel());
         this._copy = semanticButton('Copy', 'Copy result', () => copyResult(this._snapshot, this._actions.clearResult));
         this._settings = semanticButton('Settings', 'Open LemonVox settings', () => this._actions.settings());
-        this.actor.add_child(this._label);
-        this.actor.add_child(this._microphone);
-        this.actor.add_child(this._spinner);
-        this.actor.add_child(this._stop);
-        this.actor.add_child(this._cancel);
-        this.actor.add_child(this._copy);
-        this.actor.add_child(this._settings);
+        for (const child of [this._label, this._dismiss, this._copy, this._settings])
+            this._recovery.add_child(child);
+        this.actor.add_child(this._recovery);
+        this.actor.add_child(this._panel);
         Main.layoutManager.addChrome(this.actor, {affectsInputRegion: true, trackFullscreen: true});
         this._monitorSignal = Main.layoutManager.connect('monitors-changed', () => this._position());
         this._positionSource = 0;
@@ -93,29 +112,55 @@ export class SpeechBar {
         this.actor.hide();
     }
 
+    _layoutPanel() {
+        const k = this._theme.scale_factor;
+        const place = (actor, x, y, width, height) => {
+            actor.set_position(x * k, y * k);
+            actor.set_size(width * k, height * k);
+        };
+        this._panel.set_size(128 * k, 40 * k);
+        place(this._tile, 0, 8, 120, 32);
+        place(this._microphone, 12, 16, 14, 16);
+        place(this._waveform, 37, 15, 23, 18);
+        place(this._spinner, 42, 16, 16, 16);
+        place(this._divider, 81, 16, 1, 16);
+        place(this._stop, 88, 10, 28, 28);
+        place(this._cancel, 108, 0, 20, 20);
+    }
+
     update(snapshot) {
         this._snapshot = snapshot;
         const state = normalizeBackendState(snapshot.state);
         const model = barModel(state, snapshot.result, snapshot.error);
         const active = activeState(state);
-        this._microphone.visible = state === 'preparing' || state === 'recording';
+        this._panel.visible = active;
+        this._microphone.visible = active;
+        this._waveform.visible = this._divider.visible = model.showStop;
         this._microphone.accessible_name = stateLabel(state);
-        if (active && !this._microphone.visible) {
+        if (active && !model.showStop) {
             this._spinner.accessible_name = stateLabel(state);
             if (!this._spinner.visible)
                 this._spinner.play();
         } else {
             this._spinner.stop();
         }
-        this._label.visible = !active || snapshot.error;
+        this._recovery.visible = this._label.visible = !active || snapshot.error;
         this._label.text = displayText(snapshot);
         this._stop.visible = model.showStop;
-        this._cancel.visible = model.showCancel || model.showDismiss;
-        this._cancel.accessible_name = model.showCancel ? 'Cancel dictation' : 'Dismiss error';
+        this._cancel.visible = model.showCancel;
+        this._dismiss.visible = model.showDismiss;
         this._copy.visible = model.showCopy;
         this._settings.visible = model.showSettings;
-        applySemanticPalette(this.actor, this._label,
-            [this._stop, this._cancel, this._copy, this._settings], snapshot.palette);
+        applySemanticPalette(this._recovery, this._label,
+            [this._dismiss, this._copy, this._settings], snapshot.palette);
+        const palette = parsePalette(snapshot.palette);
+        this._tile.set_style(palette ? `background-color: ${palette.windowBackground};` : null);
+        for (const icon of [this._microphone, this._stop, this._spinner])
+            icon.set_style(palette ? `color: ${palette.windowForeground};` : null);
+        this._divider.set_style(palette ? `background-color: ${palette.windowForeground};` : null);
+        this._cancel.set_style(palette
+            ? `background-color: ${palette.windowBackground}; color: ${palette.windowForeground};`
+            : null);
         this.actor.visible = active || model.showCopy || model.showDismiss;
         if (this._positionSource) {
             GLib.source_remove(this._positionSource);
@@ -131,6 +176,7 @@ export class SpeechBar {
     }
 
     destroy() {
+        this._theme.disconnect(this._scaleSignal);
         if (this._monitorSignal)
             Main.layoutManager.disconnect(this._monitorSignal);
         this._monitorSignal = 0;

@@ -314,7 +314,7 @@ StatusText catalog_status(const SettingsCatalogResult &result, const std::wstrin
     return {L"", false};
 }
 
-Layout compute_layout(int dpi, int line_height, const MeasureText &measure, bool advanced) {
+Layout compute_layout(int dpi, int line_height, const MeasureText &measure, Page page) {
     const auto s = [dpi](int value) { return MulDiv(value, dpi, 96); };
     const auto at = [](Layout &layout, SettingsControl control, int x, int y, int w, int h) {
         layout.rects[static_cast<int>(control)] = RECT{x, y, x + w, y + h};
@@ -323,43 +323,83 @@ Layout compute_layout(int dpi, int line_height, const MeasureText &measure, bool
         return std::max(s(minimum), measure(control, 0) + s(24));
     };
     Layout layout;
-    const int margin = s(16);
-    const int inner = s(560) - 2 * margin;
+    const int sidebar = s(180);
+    const int padding = s(24);
+    const int margin = sidebar + padding;
+    const int inner = s(640) - 2 * padding;
     const int row = std::max(line_height + s(10), s(26));
     const int label_gap = s(4);
     const int small_gap = s(6);
     const int group_gap = s(14);
     const int column_gap = s(12);
     layout.row_height = row;
-    int y = margin;
+    // All pages stay mounted. Only the selected page receives visible rectangles.
+    int y = padding;
+    if (page == Page::general) {
+        const int half = (inner - column_gap) / 2;
+        at(layout, SettingsControl::shortcut_label, margin, y, half, line_height);
+        at(layout, SettingsControl::recorder_label, margin + half + column_gap, y, inner - half - column_gap, line_height);
+        y += line_height + label_gap;
+        at(layout, SettingsControl::shortcut_combo, margin, y, half, row);
+        at(layout, SettingsControl::recorder_edit, margin + half + column_gap, y, inner - half - column_gap, row);
+        y += row + group_gap;
 
-    at(layout, SettingsControl::endpoint_label, margin, y, inner, line_height);
-    y += line_height + label_gap;
-    const int refresh_w = button_width(SettingsControl::refresh_button, 120);
-    at(layout, SettingsControl::endpoint_edit, margin, y, inner - refresh_w - column_gap, row);
-    at(layout, SettingsControl::refresh_button, margin + inner - refresh_w, y, refresh_w, row);
-    y += row + small_gap;
-    const int endpoint_error_h = std::max(line_height, measure(SettingsControl::endpoint_error, inner));
-    at(layout, SettingsControl::endpoint_error, margin, y, inner, endpoint_error_h);
-    y += endpoint_error_h + small_gap;
-    const int hint_h = std::max(line_height, measure(SettingsControl::endpoint_hint, inner));
-    at(layout, SettingsControl::endpoint_hint, margin, y, inner, hint_h);
-    y += hint_h + small_gap;
-    const int status_h = std::max(2 * line_height, measure(SettingsControl::status, inner));
-    at(layout, SettingsControl::status, margin, y, inner, status_h);
-    y += status_h + group_gap;
+        at(layout, SettingsControl::cancellation_label, margin, y, inner, line_height);
+        y += line_height + label_gap;
+        const int clear_w = button_width(SettingsControl::cancellation_clear_button, 76);
+        at(layout, SettingsControl::cancellation_recorder_edit, margin, y, inner - clear_w - column_gap, row);
+        at(layout, SettingsControl::cancellation_clear_button, margin + inner - clear_w, y, clear_w, row);
+        y += row + small_gap;
+        const int shortcut_error_h = std::max(line_height, measure(SettingsControl::shortcut_error, inner));
+        at(layout, SettingsControl::shortcut_error, margin, y, inner, shortcut_error_h);
+        y += shortcut_error_h + group_gap;
 
-    at(layout, SettingsControl::asr_label, margin, y, inner, line_height);
-    y += line_height + label_gap;
-    at(layout, SettingsControl::asr_combo, margin, y, inner, row);
-    y += row + group_gap;
-    at(layout, SettingsControl::cleanup_label, margin, y, inner, line_height);
-    y += line_height + label_gap;
-    at(layout, SettingsControl::cleanup_combo, margin, y, inner, row);
-    y += row + small_gap;
-    at(layout, SettingsControl::advanced_button, margin, y, inner, row);
-    y += row + small_gap;
-    if (advanced) {
+        const int privacy_w = button_width(SettingsControl::privacy_button, 180);
+        at(layout, SettingsControl::microphone_label, margin, y, inner, line_height);
+        y += line_height + label_gap;
+        at(layout, SettingsControl::microphone_combo, margin, y, inner - privacy_w - column_gap, row);
+        at(layout, SettingsControl::privacy_button, margin + inner - privacy_w, y, privacy_w, row);
+        y += row + group_gap + s(6);
+
+        at(layout, SettingsControl::appearance_note, margin, y, inner, 2 * line_height);
+        y += 2 * line_height;
+    } else if (page == Page::models) {
+        at(layout, SettingsControl::endpoint_label, margin, y, inner, line_height);
+        y += line_height + label_gap;
+        const int refresh_w = button_width(SettingsControl::refresh_button, 120);
+        at(layout, SettingsControl::endpoint_edit, margin, y, inner - refresh_w - column_gap, row);
+        at(layout, SettingsControl::refresh_button, margin + inner - refresh_w, y, refresh_w, row);
+        y += row + small_gap;
+        const int endpoint_error_h = std::max(line_height, measure(SettingsControl::endpoint_error, inner));
+        at(layout, SettingsControl::endpoint_error, margin, y, inner, endpoint_error_h);
+        y += endpoint_error_h + small_gap;
+        at(layout, SettingsControl::asr_label, margin, y, inner, line_height);
+        y += line_height + label_gap;
+        at(layout, SettingsControl::asr_combo, margin, y, inner, row);
+        y += row + group_gap;
+        at(layout, SettingsControl::cleanup_label, margin, y, inner, line_height);
+        y += line_height + label_gap;
+        at(layout, SettingsControl::cleanup_combo, margin, y, inner, row);
+        y += row + small_gap;
+        const int reset_w = button_width(SettingsControl::reset_prompt_button, 120);
+        at(layout, SettingsControl::prompt_label, margin, y + (row - line_height) / 2, inner - reset_w - column_gap,
+            line_height);
+        at(layout, SettingsControl::reset_prompt_button, margin + inner - reset_w, y, reset_w, row);
+        y += row + label_gap;
+        const int prompt_h = 5 * line_height + s(10);
+        at(layout, SettingsControl::prompt_edit, margin, y, inner, prompt_h);
+        y += prompt_h + small_gap;
+        const int prompt_error_h = std::max(line_height, measure(SettingsControl::prompt_error, inner));
+        at(layout, SettingsControl::prompt_error, margin, y, inner, prompt_error_h);
+        y += prompt_error_h + group_gap;
+
+        const int setup_w = (inner - 2 * small_gap) / 3;
+        at(layout, SettingsControl::install_asr_button, margin, y, setup_w, row);
+        at(layout, SettingsControl::install_cleanup_button, margin + setup_w + small_gap, y, setup_w, row);
+        at(layout, SettingsControl::cancel_install_button, margin + 2 * (setup_w + small_gap), y, setup_w, row);
+        y += row + group_gap;
+
+    } else if (page == Page::advanced) {
         at(layout, SettingsControl::execution_label, margin, y, inner, line_height);
         y += line_height + label_gap;
         at(layout, SettingsControl::execution_combo, margin, y, inner, row);
@@ -367,55 +407,26 @@ Layout compute_layout(int dpi, int line_height, const MeasureText &measure, bool
         const int routing_h = std::max(line_height, measure(SettingsControl::routing_note, inner));
         at(layout, SettingsControl::routing_note, margin, y, inner, routing_h);
         y += routing_h + small_gap;
+    } else {
+        const int note_h = measure(SettingsControl::diagnostics_note, inner);
+        at(layout, SettingsControl::diagnostics_note, margin, y, inner, note_h);
+        y += note_h + group_gap;
+        at(layout, SettingsControl::diagnostics_button, margin, y,
+            button_width(SettingsControl::diagnostics_button, 160), row);
+        y += row;
     }
-    y += group_gap;
 
-    const int setup_w = (inner - 2 * small_gap) / 3;
-    at(layout, SettingsControl::install_asr_button, margin, y, setup_w, row);
-    at(layout, SettingsControl::install_cleanup_button, margin + setup_w + small_gap, y, setup_w, row);
-    at(layout, SettingsControl::cancel_install_button, margin + 2 * (setup_w + small_gap), y, setup_w, row);
-    y += row + group_gap;
+    // Reserve a common footer so navigation does not move server and save feedback.
+    y = std::max(y + group_gap, s(462));
+    const int status_h = std::max(2 * line_height, measure(SettingsControl::status, inner));
+    at(layout, SettingsControl::status, margin, y, inner, status_h);
+    y += status_h + group_gap;
 
-    const int reset_w = button_width(SettingsControl::reset_prompt_button, 120);
-    at(layout, SettingsControl::prompt_label, margin, y + (row - line_height) / 2, inner - reset_w - column_gap,
-        line_height);
-    at(layout, SettingsControl::reset_prompt_button, margin + inner - reset_w, y, reset_w, row);
-    y += row + label_gap;
-    const int prompt_h = 5 * line_height + s(10);
-    at(layout, SettingsControl::prompt_edit, margin, y, inner, prompt_h);
-    y += prompt_h + small_gap;
-    const int prompt_error_h = std::max(line_height, measure(SettingsControl::prompt_error, inner));
-    at(layout, SettingsControl::prompt_error, margin, y, inner, prompt_error_h);
-    y += prompt_error_h + group_gap;
-
-    const int half = (inner - column_gap) / 2;
-    at(layout, SettingsControl::shortcut_label, margin, y, half, line_height);
-    at(layout, SettingsControl::recorder_label, margin + half + column_gap, y, inner - half - column_gap, line_height);
-    y += line_height + label_gap;
-    at(layout, SettingsControl::shortcut_combo, margin, y, half, row);
-    at(layout, SettingsControl::recorder_edit, margin + half + column_gap, y, inner - half - column_gap, row);
-    y += row + group_gap;
-
-    at(layout, SettingsControl::cancellation_label, margin, y, inner, line_height);
-    y += line_height + label_gap;
-    const int clear_w = button_width(SettingsControl::cancellation_clear_button, 76);
-    at(layout, SettingsControl::cancellation_recorder_edit, margin, y, inner - clear_w - column_gap, row);
-    at(layout, SettingsControl::cancellation_clear_button, margin + inner - clear_w, y, clear_w, row);
-    y += row + small_gap;
-    const int shortcut_error_h = std::max(line_height, measure(SettingsControl::shortcut_error, inner));
-    at(layout, SettingsControl::shortcut_error, margin, y, inner, shortcut_error_h);
-    y += shortcut_error_h + group_gap;
-
-    const int privacy_w = button_width(SettingsControl::privacy_button, 180);
-    at(layout, SettingsControl::microphone_label, margin, y, inner, line_height);
-    y += line_height + label_gap;
-    at(layout, SettingsControl::microphone_combo, margin, y, inner - privacy_w - column_gap, row);
-    at(layout, SettingsControl::privacy_button, margin + inner - privacy_w, y, privacy_w, row);
-    y += row + group_gap + s(6);
-
-    y += margin;
-
-    layout.client = SIZE{inner + 2 * margin, y};
+    const int hint_h = std::max(line_height, measure(SettingsControl::endpoint_hint, inner));
+    at(layout, SettingsControl::endpoint_hint, margin, y, inner, hint_h);
+    y += hint_h + small_gap;
+    layout.client = SIZE{sidebar + s(640), y + padding - small_gap};
+    at(layout, SettingsControl::categories, 0, 0, sidebar, layout.client.cy);
     return layout;
 }
 

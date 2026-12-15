@@ -250,13 +250,16 @@ int main() {
     expect(stops == 1 && cancels == 0, "Stop click did not reach the callback");
     expect_target_unchanged(indicator, "after stop click");
 
-    // Drag by the bar body (between the buttons) moves it and reports the anchor.
+    // Drag by the bar body moves it and reports the anchor.
     RECT before{};
     GetWindowRect(indicator.hwnd(), &before);
     const auto cancel_rect = indicator.button_rect(IndicatorButton::cancel);
     const auto stop_rect = indicator.button_rect(IndicatorButton::stop);
     expect(cancel_rect && stop_rect, "recording buttons missing");
-    const POINT grab{(cancel_rect->right + stop_rect->left) / 2, (before.top + before.bottom) / 2};
+    expect(cancel_rect->top == before.top && cancel_rect->right == before.right &&
+               cancel_rect->left > stop_rect->left && cancel_rect->bottom < stop_rect->bottom,
+           "Cancel should be attached above the right edge of Finish");
+    const POINT grab{(before.left + before.right) / 2, (before.top + before.bottom) / 2};
     expect(!point_in(*cancel_rect, grab) && !point_in(*stop_rect, grab), "grab point overlaps a button");
     const LONG dx = MulDiv(60, scale, 96), dy = -MulDiv(40, scale, 96);
     guard_injection(indicator, grab, "drag start");

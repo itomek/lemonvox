@@ -441,7 +441,7 @@ send_shortcut 'Clutter.KEY_Control_L, Clutter.KEY_Alt_L' 'Clutter.KEY_space'
 wait_for_backend_state recording
 wait_for_extension_state recording true
 wait_for_eval \
-    "import('resource:///org/gnome/shell/ui/main.js').then(Main => { const bar = Main.extensionManager.lookup('$uuid').stateObj._bar; return bar.actor.visible && !bar.actor.can_focus && bar._microphone.visible && !bar._label.visible && !bar._spinner.visible && bar._stop.visible && bar._stop.child.icon_name === 'media-playback-stop-symbolic' && bar._cancel.visible && !bar._copy.visible && !bar._settings.visible && global.display.focus_window?.get_title() === 'LemonVox Native Fixture' ? 'recording-bar-focus-preserved' : 'recording-bar-check-failed'; })" \
+    "import('resource:///org/gnome/shell/ui/main.js').then(Main => { const bar = Main.extensionManager.lookup('$uuid').stateObj._bar; return bar.actor.visible && !bar.actor.can_focus && bar._microphone.visible && bar._waveform.visible && bar._waveform.get_n_children() === 5 && bar._divider.visible && bar._cancel.x > bar._stop.x && bar._cancel.y < bar._tile.y && !bar._label.visible && !bar._spinner.visible && bar._stop.visible && bar._stop.child.icon_name === 'media-playback-stop-symbolic' && bar._cancel.visible && !bar._copy.visible && !bar._settings.visible && global.display.focus_window?.get_title() === 'LemonVox Native Fixture' ? 'recording-bar-focus-preserved' : 'recording-bar-check-failed'; })" \
     recording-bar-focus-preserved
 assert_fixture_focus focused
 capture_private_shell gnome-shell-recording
@@ -453,7 +453,7 @@ gdbus call --session --dest com.itomek.LemonVox \
 wait_for_backend_state transcribing
 wait_for_extension_state transcribing true
 wait_for_eval \
-    "import('resource:///org/gnome/shell/ui/main.js').then(Main => { const bar = Main.extensionManager.lookup('$uuid').stateObj._bar; return bar.actor.visible && bar._spinner.visible && !bar._microphone.visible && !bar._label.visible && !bar._stop.visible && bar._cancel.visible ? 'processing-spinner-visible' : 'processing-bar-check-failed'; })" \
+    "import('resource:///org/gnome/shell/ui/main.js').then(Main => { const bar = Main.extensionManager.lookup('$uuid').stateObj._bar; return bar.actor.visible && bar._spinner.visible && bar._microphone.visible && !bar._waveform.visible && !bar._divider.visible && !bar._label.visible && !bar._stop.visible && bar._cancel.visible ? 'processing-spinner-visible' : 'processing-bar-check-failed'; })" \
     processing-spinner-visible
 capture_private_shell gnome-shell-processing
 gdbus call --session --dest com.itomek.LemonVox \
@@ -488,12 +488,12 @@ phase='error-recovery'
 # on the disposable synthetic backend, not a production extension hook.
 kill -USR1 "$backend_pid"
 wait_for_eval \
-    "import('resource:///org/gnome/shell/ui/main.js').then(Main => { const extension = Main.extensionManager.lookup('$uuid').stateObj; const bar = extension._bar; return bar.actor.visible && bar._label.visible && !bar._spinner.visible && !bar._microphone.visible && bar._settings.visible && bar._cancel.visible && !bar._stop.visible && !bar._copy.visible && !extension._bindings._active && global.display.focus_window?.get_title() === 'LemonVox Native Fixture' ? 'idle-error-recovery-visible' : 'idle-error-recovery-check-failed'; })" \
+    "import('resource:///org/gnome/shell/ui/main.js').then(Main => { const extension = Main.extensionManager.lookup('$uuid').stateObj; const bar = extension._bar; return bar.actor.visible && bar._label.visible && !bar._spinner.visible && !bar._microphone.visible && bar._settings.visible && bar._dismiss.visible && !bar._cancel.visible && !bar._stop.visible && !bar._copy.visible && !extension._bindings._active && global.display.focus_window?.get_title() === 'LemonVox Native Fixture' ? 'idle-error-recovery-visible' : 'idle-error-recovery-check-failed'; })" \
     idle-error-recovery-visible
 assert_fixture_focus focused
 capture_private_shell gnome-shell-error
 error_dismiss="$(shell_eval \
-    "import('resource:///org/gnome/shell/ui/main.js').then(Main => { Main.extensionManager.lookup('$uuid').stateObj._bar._cancel.emit('clicked', null); return 'error-dismiss-clicked'; })")" || fail 'could not click private error dismiss control'
+    "import('resource:///org/gnome/shell/ui/main.js').then(Main => { Main.extensionManager.lookup('$uuid').stateObj._bar._dismiss.emit('clicked', null); return 'error-dismiss-clicked'; })")" || fail 'could not click private error dismiss control'
 [[ "$error_dismiss" == *error-dismiss-clicked* ]] || {
     printf '%s\n' "$error_dismiss" >"$introspection_log"
     fail 'private error dismiss control did not emit clicked'

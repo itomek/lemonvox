@@ -59,7 +59,10 @@ def action(n):
     assert iface.do_action(0)
 
 def tab(name):
-    action(find('page tab', name)); time.sleep(.3)
+    title = 'Models & Providers' if name == 'Models' else name
+    row = find('list item', title)
+    assert row.get_parent().get_selection_iface().select_child(row.get_index_in_parent())
+    time.sleep(.3)
 
 def text(name): return find('text', name)
 def value(n): return Atspi.Text.get_text(n, 0, -1)
@@ -94,7 +97,7 @@ def choose(name, option):
 
 def launch():
     p = subprocess.Popen([binary, '--settings'], env={**os.environ, 'LD_PRELOAD': os.environ.get('LEMONVOX_TEST_CONNECT_SHIM', ''), 'LEMONVOX_TEST_REDIRECT_PORT': str(server.server_port)}, stdout=subprocess.DEVNULL, stderr=open('/tmp/pr103-atspi-app.log', 'a'))
-    wait_for(lambda: find('page tab', 'Models'))
+    wait_for(lambda: find('label', 'Models & Providers'))
     return p
 
 p = launch()

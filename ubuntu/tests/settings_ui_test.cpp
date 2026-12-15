@@ -53,7 +53,7 @@ gboolean snapshot(gpointer data) {
     auto *style = adw_style_manager_get_default();
     if (test.appearance != "auto")
         assert(static_cast<bool>(adw_style_manager_get_dark(style)) == (test.appearance == "dark"));
-    assert(std::string(adw_preferences_window_get_visible_page_name(ADW_PREFERENCES_WINDOW(window))) == test.page);
+    assert(std::string(gtk_stack_get_visible_child_name(gtk_stack_sidebar_get_stack(GTK_STACK_SIDEBAR(find_type(widget, GTK_TYPE_STACK_SIDEBAR))))) == test.page);
     assert(has_label(widget, "Single tap modifier unavailable"));
     const int width = gtk_widget_get_width(widget), height = gtk_widget_get_height(widget);
     const int scale = gtk_widget_get_scale_factor(widget);
@@ -152,7 +152,7 @@ int main(int argc, char **argv) {
             start.settings.appearance == "dark" ? 2 : start.settings.appearance == "light" ? 1 : 0);
         assert(test.saved.appearance == start.settings.appearance);
         gtk_editable_set_text(GTK_EDITABLE(endpoint), test.show_error ? "invalid endpoint" : start.settings.endpoint.c_str());
-        adw_preferences_window_set_visible_page_name(ADW_PREFERENCES_WINDOW(windows->data), test.page.c_str());
+        gtk_stack_set_visible_child_name(gtk_stack_sidebar_get_stack(GTK_STACK_SIDEBAR(find_type(widget, GTK_TYPE_STACK_SIDEBAR))), test.page.c_str());
         g_timeout_add(g_getenv("LEMONVOX_UI_TEST_DELAY_MS") ? std::stoi(g_getenv("LEMONVOX_UI_TEST_DELAY_MS")) : 1000, snapshot, &test);
     }), &start);
     // Screenshot filenames and appearance arguments are test-driver parameters,
