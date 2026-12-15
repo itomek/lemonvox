@@ -73,6 +73,8 @@ public:
     void toggle();
     bool start();
     bool stop();
+    // Called on the UI thread. Returns the warning color weight, from normal to red.
+    double recording_tick(std::uint64_t elapsed_ms);
     void cancel();
     // The capture adapter reports an asynchronous device failure; finish the
     // recording so the core surfaces the failure.

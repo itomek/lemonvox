@@ -131,7 +131,7 @@ std::size_t append_mono(const std::uint8_t *data, std::size_t bytes, const PcmFo
     const std::size_t sample_bytes = bytes_per_sample(format.sample);
     const std::size_t frame_bytes = bytes_per_frame(format);
     const std::size_t frames = bytes / frame_bytes;
-    out.reserve(out.size() + frames);
+    // Allow geometric growth across microphone packets.
     const float scale = 1.0f / static_cast<float>(format.channels);
     for (std::size_t frame = 0; frame < frames; ++frame) {
         const std::uint8_t *p = data + frame * frame_bytes;

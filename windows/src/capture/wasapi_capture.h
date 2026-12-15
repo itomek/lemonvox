@@ -13,8 +13,7 @@ namespace lemonvox::win {
 
 // Microphone capture for the shared core. Audio is captured in WASAPI shared
 // mode on a dedicated worker thread (COM MTA), kept in memory only, and
-// converted to a 16 kHz mono 16-bit WAV at stop(). Nothing is written to disk
-// or logged.
+// converted to a 16 kHz mono 16-bit WAV at stop(). Audio is never logged.
 //
 // Every completion and callback is delivered through the Executor. Completions
 // for an operation passed to cancel() are suppressed, and nothing is delivered
@@ -24,8 +23,6 @@ public:
     using LevelCallback = std::function<void(float level)>;
     using FailureCallback = std::function<void(OperationId, CaptureFailureReason)>;
 
-    // Matches the macOS recorder: capture ends after 120 s; the audio so far is kept.
-    static constexpr double kMaxSeconds = 120.0;
     // Recordings shorter than this return empty bytes, which the core reports
     // as a recording failure.
     static constexpr double kMinSeconds = 0.1;

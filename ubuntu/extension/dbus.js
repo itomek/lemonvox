@@ -198,6 +198,7 @@ export class BackendClient {
             result: propertyString(this._proxy, 'Result'),
             hasLastTranscription: propertyBoolean(this._proxy, 'HasLastTranscription'),
             palette: propertyString(this._proxy, 'Palette'),
+            recordingWarning: propertyBoolean(this._proxy, 'RecordingWarning'),
             error: propertyBoolean(this._proxy, 'Error'),
         };
         this._notify();

@@ -90,7 +90,6 @@ network was used.
   owns one fixed 64 KiB buffer that is zeroed when its callback runs. It cannot
   retain adapter State, the libsoup session, accumulated response bytes, or an
   application completion closure.
-- Capture audio is bounded by `max_capture_seconds` (120 seconds by default,
-  3.84 MB for the default 16 kHz mono S16LE format). A pending stop result is
+- Capture is bounded by `max_capture_seconds` (600 seconds by default). A pending stop result is
   wiped synchronously on cancel/shutdown; it remains only until the normal
   serialized completion callback consumes it.

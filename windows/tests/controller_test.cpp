@@ -188,6 +188,23 @@ void full_dictation_inserts_once() {
     assert(!h.controller.has_last_transcription());
 }
 
+void recording_deadline_finishes_once() {
+    Harness h;
+    h.controller.toggle();
+    h.wait_for_phase(WorkflowPhase::recording);
+    assert(h.controller.recording_tick(539999) == 0);
+    assert(h.controller.recording_tick(541000) > 0.99);
+    assert(h.controller.recording_tick(542000) == 0);
+    h.controller.recording_tick(599999);
+    assert(h.capture.stops == 0);
+    h.controller.recording_tick(600000);
+    h.controller.recording_tick(600050);
+    assert(!h.controller.stop());
+    pump_until(h.inserted);
+    assert(h.capture.stops == 1 && h.insertion.insert_calls == 1);
+    assert(h.insertion.inserted == "Hello world.");
+}
+
 void stop_button_finishes_once() {
     Harness h;
     h.controller.toggle();
@@ -331,6 +348,7 @@ void boundary_is_unique_and_prefixed() {
 
 int main() {
     full_dictation_inserts_once();
+    recording_deadline_finishes_once();
     stop_button_finishes_once();
     failed_dispatch_offers_copy();
     invalid_configuration_fails_synchronously_with_settings_action();

@@ -67,6 +67,7 @@ export class SpeechBar {
             can_focus: false,
             accessible_name: 'LemonVox dictation controls',
         });
+        this._pulseSource = 0;
         // Keep the attached Cancel inside the input region, above the tile and Finish.
         this._panel = new St.Widget({layout_manager: new Clutter.FixedLayout()});
         this._tile = new St.Widget({style_class: 'popup-menu-content lemonvox-tile'});
@@ -74,7 +75,8 @@ export class SpeechBar {
         this._spinner = new Spinner(16, {hideOnStop: true});
         this._waveform = new St.BoxLayout({style_class: 'lemonvox-waveform'});
         // The Shell receives recording state, not audio samples. Use a static waveform glyph.
-        for (const height of [8, 12, 14, 12, 8]) {
+        this._barHeights = [8, 12, 14, 12, 8];
+        for (const height of this._barHeights) {
             this._waveform.add_child(new St.Widget({
                 style: `height: ${height}px;`,
                 y_align: Clutter.ActorAlign.CENTER,
@@ -161,6 +163,7 @@ export class SpeechBar {
         this._cancel.set_style(palette
             ? `background-color: ${palette.windowBackground}; color: ${palette.windowForeground};`
             : null);
+        this._setWarning(state === 'recording' && snapshot.recordingWarning === true);
         this.actor.visible = active || model.showCopy || model.showDismiss;
         if (this._positionSource) {
             GLib.source_remove(this._positionSource);
@@ -175,7 +178,33 @@ export class SpeechBar {
         }
     }
 
+    _setWarning(enabled) {
+        if (!enabled) {
+            if (this._pulseSource)
+                GLib.source_remove(this._pulseSource);
+            this._pulseSource = 0;
+            this._waveform.get_children().forEach((bar, i) => bar.set_style(`height: ${this._barHeights[i]}px;`));
+            return;
+        }
+        if (this._pulseSource)
+            return;
+        const bars = this._waveform.get_children();
+        const base = bars[0].get_theme_node().get_background_color();
+        const started = GLib.get_monotonic_time();
+        this._pulseSource = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+            const elapsed = (GLib.get_monotonic_time() - started) / 1000000;
+            const mix = St.Settings.get().enable_animations ? (1 - Math.cos(Math.PI * elapsed)) / 2 : 1;
+            const r = Math.round(base.red + (255 - base.red) * mix);
+            const g = Math.round(base.green * (1 - mix));
+            const b = Math.round(base.blue * (1 - mix));
+            bars.forEach((bar, i) => bar.set_style(
+                `height: ${this._barHeights[i]}px; background-color: rgb(${r}, ${g}, ${b});`));
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
+
     destroy() {
+        this._setWarning(false);
         this._theme.disconnect(this._scaleSignal);
         if (this._monitorSignal)
             Main.layoutManager.disconnect(this._monitorSignal);

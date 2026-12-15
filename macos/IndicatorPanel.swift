@@ -17,11 +17,14 @@ final class OverlayButton: NSButton {
 
 final class ActivityView: NSView {
     var level = 0.0
+    var warning = 0.0
     var sample = false
     var tick = 0.0
     override func draw(_ dirtyRect: NSRect) {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            NSColor.controlAccentColor.setFill()
+            let accent = NSColor.controlAccentColor
+            let color = warning > 0 ? accent.blended(withFraction: CGFloat(warning), of: .red) : accent
+            (color ?? accent).setFill()
             for i in 0..<5 {
                 let amplitude = sample ? abs(sin(Double(i) * 0.8 + tick)) : level * (0.45 + 0.55 * abs(sin(Double(i) * 0.8)))
                 let height = 3 + 11 * amplitude
