@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "session.h"
+#include "recording_limits.h"
 
 /*
  * Swift bridge ownership:

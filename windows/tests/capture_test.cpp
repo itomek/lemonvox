@@ -609,6 +609,13 @@ int main() {
     wave_format_parsing();
     hresult_mapping();
     contract_records_and_converts();
+    {
+        Harness h;
+        h.device->format.sample_rate = 16000;
+        h.device->pcm.resize(601 * 16000 * 2 * sizeof(float));
+        assert(h.start(1) == AdapterError::none);
+        check_header(h.stop(1).bytes, 600 * 16000);
+    }
     contract_stop_without_start_and_short_recording();
     prepared_capture_stays_idle_and_reuses_the_stream();
     contract_start_failures();

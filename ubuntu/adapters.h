@@ -46,7 +46,7 @@ private:
 struct PipeWireCaptureOptions {
     std::string source_factory = "pulsesrc";
     std::string source_device;
-    std::uint32_t max_capture_seconds = 120;
+    std::uint32_t max_capture_seconds = LV_RECORDING_LIMIT_SECONDS;
     std::uint32_t sample_rate = 16000;
     std::uint16_t channels = 1;
 };

@@ -51,7 +51,7 @@ D-Bus activation:
 - Interface: `com.itomek.LemonVox`
 - Methods: `Toggle`, `Stop`, `Cancel`, `ShowSettings`, `ClearResult`, `Quit`
 - Read-only properties: string `State`, `Message`, `Result`, `Palette`, and
-  boolean `Error`, with standard `PropertiesChanged` notification.
+  booleans `RecordingWarning` and `Error`, with standard `PropertiesChanged` notification.
 
 `State` is one of `idle`, `preparing`, `recording`, `transcribing`, `cleaning`,
 or `inserting`. The extension treats every other value as unavailable and does

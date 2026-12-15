@@ -129,6 +129,8 @@ private:
     std::unique_ptr<WinHttpTransport> health_transport_;
     std::unique_ptr<ServerHealthMonitor> health_;
     UINT_PTR health_timer_ = 0;
+    UINT_PTR recording_timer_ = 0;
+    ULONGLONG recording_started_ = 0;
     std::unique_ptr<WinInsertion> insertion_;
     std::unique_ptr<DictationController> controller_;
     std::unique_ptr<GlobalTrigger> trigger_;
@@ -357,6 +359,7 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
     // Orderly shutdown: stop input sources, then the workflow (which shuts down
     // every adapter), then the executor, then windows.
     if (foreground_hook_) UnhookWinEvent(foreground_hook_);
+    if (recording_timer_) KillTimer(nullptr, recording_timer_);
     if (health_timer_) KillTimer(nullptr, health_timer_);
     health_->shutdown();
     health_transport_->shutdown();
@@ -471,6 +474,19 @@ void App::cancel_dictation() {
 }
 
 void App::on_phase(WorkflowPhase phase) {
+    if (recording_timer_) {
+        KillTimer(nullptr, recording_timer_);
+        recording_timer_ = 0;
+    }
+    if (phase == WorkflowPhase::recording) {
+        recording_started_ = GetTickCount64();
+        recording_timer_ = SetTimer(nullptr, 0, 50, [](HWND, UINT, UINT_PTR id, DWORD) {
+            auto *app = instance_app_;
+            if (!app || id != app->recording_timer_) return;
+            const double weight = app->controller_->recording_tick(GetTickCount64() - app->recording_started_);
+            app->indicator_->set_warning(weight);
+        });
+    }
     // start_dictation() arms once before preflight. Do not re-arm on later
     // non-idle phases: a consumed cancellation chord stays consumed until the
     // cancel callback runs, and idle invalidates any stale queued callback.

@@ -51,6 +51,8 @@ class ExtensionContractTest(unittest.TestCase):
         for name in ("State", "Message", "Result", "Palette"):
             self.assertEqual(properties[name].attrib["type"], "s")
             self.assertEqual(properties[name].attrib["access"], "read")
+        self.assertEqual(properties["RecordingWarning"].attrib["type"], "b")
+        self.assertEqual(properties["RecordingWarning"].attrib["access"], "read")
         self.assertEqual(properties["Error"].attrib["type"], "b")
         self.assertEqual(properties["Error"].attrib["access"], "read")
         self.assertEqual(properties["HasLastTranscription"].attrib["type"], "b")

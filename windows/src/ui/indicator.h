@@ -79,6 +79,7 @@ public:
     void set_state(IndicatorState state);
     // Cheap per-frame recording update; ignored outside IndicatorMode::recording.
     void set_level(double level);
+    void set_warning(double weight);
     const IndicatorState &state() const;
 
     // The anchor is the bar's bottom-center in physical virtual-screen pixels;

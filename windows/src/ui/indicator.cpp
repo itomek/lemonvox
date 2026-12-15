@@ -179,6 +179,7 @@ struct IndicatorWindow::Impl {
     POINT drag_origin{};
     bool tracking_leave = false;
     float tick = 0.0f;
+    double warning = 0;
     unsigned activations = 0;
 
     static LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
@@ -334,6 +335,11 @@ void IndicatorWindow::Impl::paint(Gdiplus::Graphics &g) const {
 
     if (layout.meter.Width > 0) {
         COLORREF bar = theme.high_contrast ? p.accent : theme.dark ? RGB(255, 214, 10) : RGB(255, 149, 0);
+        if (state.mode == IndicatorMode::recording && warning > 0) {
+            const double mix = warning;
+            bar = RGB(std::lround(GetRValue(bar) * (1 - mix) + 255 * mix),
+                      std::lround(GetGValue(bar) * (1 - mix)), std::lround(GetBValue(bar) * (1 - mix)));
+        }
         Gdiplus::SolidBrush brush(gdip_color(bar));
         const double level = std::clamp(state.level, 0.0, 1.0);
         for (int index = 0; index < 7; ++index) {
@@ -658,6 +664,7 @@ void IndicatorWindow::set_state(IndicatorState state) {
     Impl &impl = *impl_;
     state.level = std::clamp(state.level, 0.0, 1.0);
     const IndicatorMode previous = impl.state.mode;
+    impl.warning = 0;
     impl.state = std::move(state);
     if (!impl.hwnd) return;
     const auto buttons = indicator_buttons(impl.state);
@@ -675,6 +682,15 @@ void IndicatorWindow::set_state(IndicatorState state) {
     impl.update_timers();
     if (is_message(impl.state.mode) && previous != impl.state.mode)
         NotifyWinEvent(EVENT_SYSTEM_ALERT, impl.hwnd, OBJID_WINDOW, CHILDID_SELF);
+}
+
+void IndicatorWindow::set_warning(double weight) {
+    auto &impl = *impl_;
+    if (impl.state.mode != IndicatorMode::recording) return;
+    if ((weight > 0 || impl.warning > 0) && reduced_motion()) weight = 1;
+    if (impl.warning == weight) return;
+    impl.warning = weight;
+    impl.render(false);
 }
 
 void IndicatorWindow::set_level(double level) {

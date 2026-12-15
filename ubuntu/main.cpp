@@ -19,7 +19,7 @@ constexpr const char *bus_xml = R"XML(<node><interface name="com.itomek.LemonVox
 <method name="Toggle"/><method name="Stop"/><method name="Cancel"/><method name="ShowSettings"/>
 <method name="ClearResult"/><method name="CopyLastTranscription"><arg name="text" type="s" direction="out"/></method><method name="Quit"/>
 <property name="State" type="s" access="read"/><property name="Message" type="s" access="read"/>
-<property name="HasLastTranscription" type="b" access="read"/><property name="Result" type="s" access="read"/><property name="Palette" type="s" access="read"/><property name="Error" type="b" access="read"/></interface></node>)XML";
+<property name="HasLastTranscription" type="b" access="read"/><property name="Result" type="s" access="read"/><property name="Palette" type="s" access="read"/><property name="RecordingWarning" type="b" access="read"/><property name="Error" type="b" access="read"/></interface></node>)XML";
 const char *phase_name(lv::WorkflowPhase phase) {
     switch (phase) {
         case lv::WorkflowPhase::idle: return "idle";
@@ -63,11 +63,22 @@ private:
         lv::WorkflowCoreCallbacks callbacks;
         callbacks.phase_changed = [this](lv::OperationId, lv::WorkflowPhase phase) {
             state_ = phase_name(phase);
-            if (capture_limit_) { g_source_remove(capture_limit_); capture_limit_ = 0; }
-            if (phase == lv::WorkflowPhase::recording) capture_limit_ = g_timeout_add_seconds(120, +[](gpointer data) -> gboolean {
-                auto &self = *static_cast<Application *>(data); self.capture_limit_ = 0;
-                self.action("Stop"); return G_SOURCE_REMOVE;
-            }, this);
+            clear_recording_timers();
+            if (phase == lv::WorkflowPhase::recording) {
+                warning_source_ = g_timeout_add(LV_RECORDING_WARNING_SECONDS * 1000, +[](gpointer data) -> gboolean {
+                    auto &self = *static_cast<Application *>(data);
+                    self.warning_source_ = 0;
+                    self.recording_warning_ = true;
+                    self.changed();
+                    return G_SOURCE_REMOVE;
+                }, this);
+                capture_limit_ = g_timeout_add(LV_RECORDING_LIMIT_SECONDS * 1000, +[](gpointer data) -> gboolean {
+                    auto &self = *static_cast<Application *>(data);
+                    self.capture_limit_ = 0;
+                    self.action("Stop");
+                    return G_SOURCE_REMOVE;
+                }, this);
+            }
             switch (phase) {
                 case lv::WorkflowPhase::idle: break;
                 case lv::WorkflowPhase::preparing: message_ = "Starting microphone…"; break;
@@ -131,6 +142,7 @@ private:
                 +[](GDBusConnection *, const gchar *, const gchar *, const gchar *, const gchar *name, GError **, gpointer data) -> GVariant * {
                     auto &self = *static_cast<Application *>(data);
                     if (std::strcmp(name, "HasLastTranscription") == 0) return g_variant_new_boolean(self.core_ && !self.core_->last_transcription().empty());
+                    if (std::strcmp(name, "RecordingWarning") == 0) return g_variant_new_boolean(self.recording_warning_);
                     if (std::strcmp(name, "Error") == 0) return g_variant_new_boolean(self.error_);
                     return g_variant_new_string(std::strcmp(name, "State") == 0 ? self.state_.c_str() :
                         std::strcmp(name, "Message") == 0 ? self.message_.c_str() :
@@ -244,6 +256,7 @@ private:
             g_variant_builder_add(&properties, "{sv}", "HasLastTranscription", g_variant_new_boolean(core_ && !core_->last_transcription().empty()));
             g_variant_builder_add(&properties, "{sv}", "Result", g_variant_new_string(result_.c_str()));
             g_variant_builder_add(&properties, "{sv}", "Palette", g_variant_new_string(palette_.c_str()));
+            g_variant_builder_add(&properties, "{sv}", "RecordingWarning", g_variant_new_boolean(recording_warning_));
             g_variant_builder_add(&properties, "{sv}", "Error", g_variant_new_boolean(error_));
             g_dbus_connection_emit_signal(bus, nullptr, bus_path, "org.freedesktop.DBus.Properties", "PropertiesChanged",
                 g_variant_new("(sa{sv}as)", bus_interface, &properties, nullptr), nullptr);
@@ -337,14 +350,19 @@ private:
         lv::ProtocolConfiguration config; native::endpoint_facts(endpoint, config.endpoint);
         setup_->refresh(std::move(config));
     }
+    void clear_recording_timers() {
+        if (warning_source_) { g_source_remove(warning_source_); warning_source_ = 0; }
+        if (capture_limit_) { g_source_remove(capture_limit_); capture_limit_ = 0; }
+        recording_warning_ = false;
+    }
     void shutdown() {
         if (shutdown_) return;
         shutdown_ = true;
+        clear_recording_timers();
         if (core_) core_->shutdown();
         if (health_source_) { g_source_remove(health_source_); health_source_ = 0; }
         health_transport_.shutdown(); lv_server_health_reset(&health_);
         setup_.reset(); discovery_.shutdown(); clear_result();
-        if (capture_limit_) { g_source_remove(capture_limit_); capture_limit_ = 0; }
         if (palette_source_) { g_source_remove(palette_source_); palette_source_ = 0; }
         if (style_signal_) { g_signal_handler_disconnect(adw_style_manager_get_default(), style_signal_); style_signal_ = 0; }
         if (registration_) {
@@ -369,7 +387,9 @@ private:
     std::unique_ptr<lv::ModelSetupClient> setup_;
     std::unique_ptr<native::SettingsWindow> window_;
     GDBusNodeInfo *node_ = nullptr;
-    guint registration_ = 0, result_expiry_ = 0, palette_source_ = 0, capture_limit_ = 0;
+    bool recording_warning_ = false;
+    guint warning_source_ = 0, capture_limit_ = 0;
+    guint registration_ = 0, result_expiry_ = 0, palette_source_ = 0;
     gulong style_signal_ = 0;
     bool shutdown_ = false, error_ = false;
     std::string state_ = "idle", message_ = "Ready. Start dictation with the Shell extension or Settings.", result_, palette_;

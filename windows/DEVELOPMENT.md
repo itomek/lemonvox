@@ -16,6 +16,18 @@ Run these commands from the repository root.
   does not guarantee model discovery or successful dictation. LemonVox neither installs nor
   starts the server. Lemonade is the tested baseline below; other servers need verification.
 
+## Recording duration diagnostics
+
+Create an empty `%LOCALAPPDATA%\LemonVox\recording.log` to enable local diagnostics.
+Delete it to stop logging. The app stops appending at 4 MiB. Each line includes
+UTC time and process ID. Capture reports audio duration every minute and at
+stop, cancellation or device failure. Compare those durations with elapsed time
+to spot capture gaps. Workflow events identify transcription, cleanup and
+insertion outcomes. No audio or dictated text is logged.
+
+Capture automatically finishes after ten minutes. Memory use grows with recording length,
+and server request size and processing time can still limit long dictations.
+
 ## Build & test
 
 ```powershell

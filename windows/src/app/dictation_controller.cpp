@@ -1,10 +1,13 @@
 #include "app/dictation_controller.h"
 
 #include "common/utf.h"
+#include "common/recording_log.h"
 #include "net/endpoint_facts.h"
 
 #include <objbase.h>
 
+#include "recording_limits.h"
+#include <cmath>
 #include <cstdio>
 #include <utility>
 
@@ -65,6 +68,7 @@ void DiagnosticsRing::record(DiagnosticEntry entry) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (entries_.size() == kCapacity) entries_.pop_front();
     entries_.push_back(entry);
+    recording_log(event_name(entry.event), -1, error_name(entry.error), entry.http_status);
 }
 
 void DiagnosticsRing::record_cleanup(CleanupDiagnostic entry) {
@@ -236,6 +240,16 @@ bool DictationController::accept(OperationId operation) {
     if (operation == 0) return false;
     if (starting_ && active_ == 0) active_ = operation;
     return operation == active_;
+}
+
+double DictationController::recording_tick(std::uint64_t elapsed_ms) {
+    if (phase() != WorkflowPhase::recording || elapsed_ms < LV_RECORDING_WARNING_SECONDS * 1000) return 0;
+    if (elapsed_ms >= LV_RECORDING_LIMIT_SECONDS * 1000) {
+        stop();
+        return 0;
+    }
+    const double phase_radians = 3.141592653589793 * static_cast<double>(elapsed_ms % 2000) / 1000;
+    return 0.5 - 0.5 * std::cos(phase_radians);
 }
 
 bool DictationController::stop() {

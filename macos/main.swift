@@ -843,13 +843,18 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
 
     private func startMeter() {
         meter?.invalidate()
+        let started = ProcessInfo.processInfo.systemUptime
         meter = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.launchTracker.phase == LV_WORKFLOW_PHASE_RECORDING,
                     self.launchTracker.activeOperation != nil else { return }
+                let elapsed = ProcessInfo.processInfo.systemUptime - started
+                let warningTime = elapsed - Double(LV_RECORDING_WARNING_SECONDS)
+                self.panel.overlay.activity.warning = warningTime < 0 ? 0 :
+                    (NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : (1 - cos(.pi * warningTime)) / 2)
                 self.panel.overlay.level = self.workflowAdapter.level
                 self.panel.overlay.needsDisplay = true
-                if !self.workflowAdapter.isRecording {
+                if elapsed >= Double(LV_RECORDING_LIMIT_SECONDS) || !self.workflowAdapter.isRecording {
                     _ = self.workflow.stop(boundary: "LemonVox-\(UUID().uuidString)")
                 }
             }
@@ -860,6 +865,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
     private func stopMeter() {
         meter?.invalidate()
         meter = nil
+        panel.overlay.activity.warning = 0
     }
 
     private func workflowTextReady(_ operation: UInt64, _ text: String) {

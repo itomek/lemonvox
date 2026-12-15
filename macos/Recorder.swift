@@ -36,7 +36,7 @@ import AVFoundation
             let capture = try AVAudioRecorder(url: owned.url, settings: settings)
             recorder = capture
             capture.isMeteringEnabled = true
-            guard capture.prepareToRecord(), capture.record(forDuration: 120) else { throw DictationError.recording }
+            guard capture.prepareToRecord(), capture.record(forDuration: Double(LV_RECORDING_LIMIT_SECONDS)) else { throw DictationError.recording }
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: owned.url.path)
         } catch {
             cancel()

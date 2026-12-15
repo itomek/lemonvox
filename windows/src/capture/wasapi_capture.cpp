@@ -1,9 +1,11 @@
 #include "capture/wasapi_capture.h"
 
+#include "recording_limits.h"
 #include "capture/com_scope.h"
 #include "capture/wasapi_stream.h"
 
 #include <windows.h>
+#include "common/recording_log.h"
 
 #include <algorithm>
 #include <atomic>
@@ -104,6 +106,7 @@ private:
             case Kind::cancel:
                 if (recording_ != 0 && recording_ <= command.operation) {
                     stop_stream();
+                    if (failed_ == CaptureFailureReason::none) log_duration(L"capture_cancel");
                     clear_recording();
                     prepare_if_idle();
                 }
@@ -174,7 +177,8 @@ private:
         failed_ = CaptureFailureReason::none;
         format_ = stream_->format();
         frame_bytes_ = audio::bytes_per_frame(format_);
-        max_frames_ = static_cast<std::size_t>(format_.sample_rate * kMaxSeconds);
+        next_minute_ = 1;
+        log_duration(L"capture_start");
         level_window_ = std::max<std::size_t>(1, format_.sample_rate / 20);
         level_frames_ = 0;
         level_squares_ = 0.0;
@@ -191,6 +195,7 @@ private:
             pump();
             stop_stream();
         }
+        if (failed_ == CaptureFailureReason::none) log_duration(L"capture_stop");
         BytesResult result;
         if (failed_ != CaptureFailureReason::none) {
             result.error = AdapterError::unavailable;
@@ -205,25 +210,27 @@ private:
     }
 
     void pump() {
-        bool limit_reached = false;
         const auto reason = stream_->read([&](const std::uint8_t *data, std::uint32_t frames) {
-            consume(data, frames, limit_reached);
+            consume(data, frames);
         });
-        if (reason != CaptureFailureReason::none) {
-            fail(reason);
-            return;
-        }
-        // Like macOS record(forDuration:), capture ends at the limit and keeps the audio.
-        if (limit_reached) stream_.reset();
+        if (reason != CaptureFailureReason::none) fail(reason);
     }
 
-    void consume(const std::uint8_t *data, std::uint32_t frames, bool &limit_reached) {
-        const std::size_t room = max_frames_ > mono_.size() ? max_frames_ - mono_.size() : 0;
-        const std::size_t take = std::min<std::size_t>(frames, room);
+    void log_duration(const wchar_t *event) const {
+        recording_log(event, audio::duration_seconds(mono_.size(), format_.sample_rate));
+    }
+
+    void consume(const std::uint8_t *data, std::uint32_t frames) {
+        const auto maximum = static_cast<std::size_t>(format_.sample_rate) * LV_RECORDING_LIMIT_SECONDS;
+        const auto take = std::min<std::size_t>(frames, maximum - mono_.size());
+        if (!take) return;
         const std::size_t before = mono_.size();
         if (data) audio::append_mono(data, take * frame_bytes_, format_, mono_);
         else audio::append_silence(take, mono_);
-        if (mono_.size() >= max_frames_) limit_reached = true;
+        if (mono_.size() >= next_minute_ * 60 * format_.sample_rate) {
+            log_duration(L"capture_progress");
+            ++next_minute_;
+        }
 
         for (std::size_t i = before; i < mono_.size(); ++i) {
             level_squares_ += static_cast<double>(mono_[i]) * mono_[i];
@@ -255,6 +262,7 @@ private:
     void fail(CaptureFailureReason reason) {
         const OperationId operation = recording_;
         stream_.reset();
+        log_duration(L"capture_failed");
         discard_audio();
         failed_ = reason;
         shared_->last_failure.store(reason);
@@ -314,7 +322,7 @@ private:
     CaptureFailureReason failed_ = CaptureFailureReason::none;
     audio::PcmFormat format_;
     std::size_t frame_bytes_ = 0;
-    std::size_t max_frames_ = 0;
+    std::uint64_t next_minute_ = 1;
     std::vector<float> mono_;
     std::size_t level_window_ = 1;
     std::size_t level_frames_ = 0;

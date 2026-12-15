@@ -71,6 +71,7 @@ export class SpeechBar {
             accessible_name: 'LemonVox dictation controls',
         });
         this._label = new St.Label({style_class: 'lemonvox-status', y_align: Clutter.ActorAlign.CENTER});
+        this._pulseSource = 0;
         this._microphone = new St.Icon({icon_name: 'audio-input-microphone-symbolic', icon_size: 16});
         this._spinner = new Spinner(16, {hideOnStop: true});
         this._stop = semanticButton(new St.Icon({icon_name: 'media-playback-stop-symbolic', icon_size: 16}),
@@ -116,6 +117,7 @@ export class SpeechBar {
         this._settings.visible = model.showSettings;
         applySemanticPalette(this.actor, this._label,
             [this._stop, this._cancel, this._copy, this._settings], snapshot.palette);
+        this._setWarning(state === 'recording' && snapshot.recordingWarning === true);
         this.actor.visible = active || model.showCopy || model.showDismiss;
         if (this._positionSource) {
             GLib.source_remove(this._positionSource);
@@ -130,7 +132,31 @@ export class SpeechBar {
         }
     }
 
+    _setWarning(enabled) {
+        if (!enabled) {
+            if (this._pulseSource)
+                GLib.source_remove(this._pulseSource);
+            this._pulseSource = 0;
+            this._microphone.set_style(null);
+            return;
+        }
+        if (this._pulseSource)
+            return;
+        const base = this.actor.get_theme_node().get_foreground_color();
+        const started = GLib.get_monotonic_time();
+        this._pulseSource = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+            const elapsed = (GLib.get_monotonic_time() - started) / 1000000;
+            const mix = St.Settings.get().enable_animations ? (1 - Math.cos(Math.PI * elapsed)) / 2 : 1;
+            const r = Math.round(base.red + (255 - base.red) * mix);
+            const g = Math.round(base.green * (1 - mix));
+            const b = Math.round(base.blue * (1 - mix));
+            this._microphone.set_style(`color: rgb(${r}, ${g}, ${b});`);
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
+
     destroy() {
+        this._setWarning(false);
         if (this._monitorSignal)
             Main.layoutManager.disconnect(this._monitorSignal);
         this._monitorSignal = 0;

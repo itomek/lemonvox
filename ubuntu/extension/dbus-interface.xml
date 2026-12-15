@@ -15,6 +15,7 @@
     <property name="HasLastTranscription" type="b" access="read"/>
     <property name="Result" type="s" access="read"/>
     <property name="Palette" type="s" access="read"/>
+    <property name="RecordingWarning" type="b" access="read"/>
     <property name="Error" type="b" access="read"/>
   </interface>
 </node>
