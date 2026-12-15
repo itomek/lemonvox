@@ -234,22 +234,20 @@ static bool overlaps(const RECT &a, const RECT &b) {
 }
 
 static void layout_scales_without_overlap() {
-    for (const bool advanced : {false, true}) {
+    for (const Page page : {Page::general, Page::models, Page::advanced, Page::diagnostics}) {
         for (const int dpi : {96, 120, 144, 192, 288}) {
             const int line = MulDiv(16, dpi, 96);
             const Layout layout = compute_layout(dpi, line, [line](SettingsControl control, int width) {
                 if (width == 0) return line * 5; // button text width
                 if (control == SettingsControl::endpoint_hint) return 3 * line;
                 return control == SettingsControl::routing_note ? 3 * line : line;
-            }, advanced);
-            CHECK(layout.client.cx == MulDiv(560, dpi, 96) - 2 * MulDiv(16, dpi, 96) + 2 * MulDiv(16, dpi, 96));
+            }, page);
+            CHECK(layout.client.cx == MulDiv(820, dpi, 96));
             CHECK(layout.row_height >= line);
             const int count = static_cast<int>(SettingsControl::count);
             for (int i = 0; i < count; ++i) {
                 const RECT &rect = layout.rects[i];
-                if (!advanced && (i == static_cast<int>(SettingsControl::execution_label)
-                    || i == static_cast<int>(SettingsControl::execution_combo)
-                    || i == static_cast<int>(SettingsControl::routing_note))) continue;
+                if (IsRectEmpty(&rect)) continue;
                 CHECK(rect.right > rect.left && rect.bottom > rect.top);
                 CHECK(rect.left >= 0 && rect.top >= 0 && rect.right <= layout.client.cx && rect.bottom <= layout.client.cy);
                 for (int j = i + 1; j < count; ++j) CHECK(!overlaps(rect, layout.rects[j]));
@@ -257,7 +255,13 @@ static void layout_scales_without_overlap() {
             // Every label sits above or beside (never below) the control it names.
             CHECK(layout.rects[static_cast<int>(SettingsControl::asr_label)].bottom
                 <= layout.rects[static_cast<int>(SettingsControl::asr_combo)].top);
-            if (dpi == 96 && !advanced) CHECK(layout.client.cy < 800);
+            const auto visible = [&](SettingsControl id) { return !IsRectEmpty(&layout.rects[static_cast<int>(id)]); };
+            CHECK(visible(SettingsControl::categories) && visible(SettingsControl::endpoint_hint));
+            CHECK(visible(SettingsControl::shortcut_combo) == (page == Page::general));
+            CHECK(visible(SettingsControl::prompt_edit) == (page == Page::models));
+            CHECK(visible(SettingsControl::execution_combo) == (page == Page::advanced));
+            CHECK(visible(SettingsControl::diagnostics_button) == (page == Page::diagnostics));
+            CHECK(layout.client.cy < MulDiv(650, dpi, 96));
         }
     }
 }

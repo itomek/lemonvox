@@ -68,6 +68,7 @@ struct SettingsServices {
     std::function<bool(const WinPreferences &)> save;
     // Opens ms-settings:privacy-microphone.
     std::function<void()> open_microphone_privacy;
+    std::function<void()> open_diagnostics;
 };
 
 // Controls in creation (= tab) order. Use settings_control_id() with
@@ -101,10 +102,13 @@ enum class SettingsControl : int {
     microphone_label,
     microphone_combo,
     privacy_button,
-    advanced_button,
+    categories,
     endpoint_error,
     prompt_error,
     shortcut_error,
+    diagnostics_note,
+    diagnostics_button,
+    appearance_note,
     count,
 };
 

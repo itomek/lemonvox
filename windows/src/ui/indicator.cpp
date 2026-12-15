@@ -19,7 +19,7 @@ constexpr UINT kAnimationIntervalMs = 80;
 constexpr int kMaxMessageLines = 4;
 
 bool is_processing(IndicatorMode mode) {
-    return mode == IndicatorMode::transcribing || mode == IndicatorMode::cleaning ||
+    return mode == IndicatorMode::preparing || mode == IndicatorMode::transcribing || mode == IndicatorMode::cleaning ||
            mode == IndicatorMode::inserting;
 }
 
@@ -212,23 +212,27 @@ Layout IndicatorWindow::Impl::compute_layout(float k) const {
     out.scale = k;
     out.label = indicator_status_text(state);
     const auto ids = indicator_buttons(state);
+    if (state.mode == IndicatorMode::recording || is_processing(state.mode)) {
+        // AppKit's tile starts at the bottom left, with 8 extra units above and to the right.
+        out.width = static_cast<int>(std::ceil(128 * k));
+        out.height = static_cast<int>(std::ceil(40 * k));
+        for (const IndicatorButton id : ids) {
+            const RectF rect = id == IndicatorButton::stop ? RectF(88 * k, 10 * k, 28 * k, 28 * k)
+                                                           : RectF(108 * k, 0, 20 * k, 20 * k);
+            out.buttons.push_back({id, rect, indicator_button_label(id, state), false});
+        }
+        if (state.mode == IndicatorMode::recording)
+            out.meter = RectF(36 * k, 15 * k, 26 * k, 18 * k);
+        else
+            out.spinner = RectF(42 * k, 16 * k, 16 * k, 16 * k);
+        return out;
+    }
     if (!is_message(state.mode)) {
         const float width = (out.label.empty() ? 120 : 240) * k, height = 32 * k;
         out.width = static_cast<int>(std::ceil(width));
         out.height = static_cast<int>(std::ceil(height));
-        for (const IndicatorButton id : ids) {
-            const RectF rect = id == IndicatorButton::stop ? RectF(width - 28 * k, 4 * k, 24 * k, 24 * k)
-                                                           : RectF(4 * k, 4 * k, 24 * k, 24 * k);
-            out.buttons.push_back({id, rect, indicator_button_label(id, state), false});
-        }
-        if (state.mode == IndicatorMode::preparing || state.mode == IndicatorMode::recording) {
-            out.meter = RectF((width - 39 * k) / 2, 6 * k, 39 * k, 20 * k);
-        } else if (is_processing(state.mode)) {
-            out.spinner = RectF(width / 2 - 8 * k, 8 * k, 16 * k, 16 * k);
-        } else {
-            out.mark = RectF(out.label.empty() ? width / 2 - 10 * k : 14 * k, 6 * k, 20 * k, 20 * k);
-            out.text = RectF(44 * k, 0, width - 58 * k, height);
-        }
+        out.mark = RectF(out.label.empty() ? width / 2 - 10 * k : 14 * k, 6 * k, 20 * k, 20 * k);
+        out.text = RectF(44 * k, 0, width - 58 * k, height);
         return out;
     }
 
@@ -269,7 +273,12 @@ void IndicatorWindow::Impl::paint_button(Gdiplus::Graphics &g, const ButtonLayou
     const bool hot = hovered == button.id;
     const bool down = pressed == button.id && hot;
     Gdiplus::GraphicsPath shape;
-    add_round_rect(shape, button.rect, 4 * k);
+    const bool cancel = button.id == IndicatorButton::cancel;
+    const bool stop = button.id == IndicatorButton::stop;
+    if (cancel || stop)
+        shape.AddEllipse(button.rect);
+    else
+        add_round_rect(shape, button.rect, 4 * k);
 
     COLORREF fill = button.primary ? p.accent : p.surface;
     COLORREF ink = button.primary ? p.accent_text : p.text;
@@ -278,13 +287,13 @@ void IndicatorWindow::Impl::paint_button(Gdiplus::Graphics &g, const ButtonLayou
         ink = p.accent_text;
     }
     Gdiplus::SolidBrush brush(gdip_color(fill));
-    g.FillPath(&brush, &shape);
+    if (!stop || theme.high_contrast) g.FillPath(&brush, &shape);
     if (!theme.high_contrast && (hot || down)) {
         Gdiplus::SolidBrush overlay(gdip_color(theme.dark || button.primary ? RGB(255, 255, 255) : RGB(0, 0, 0),
                                                static_cast<BYTE>(down ? 48 : 24)));
         g.FillPath(&overlay, &shape);
     }
-    if (theme.high_contrast) {
+    if (theme.high_contrast || cancel) {
         Gdiplus::Pen outline(gdip_color(p.border), std::max(1.0f, k));
         g.DrawPath(&outline, &shape);
     }
@@ -295,7 +304,7 @@ void IndicatorWindow::Impl::paint_button(Gdiplus::Graphics &g, const ButtonLayou
     if (button.id == IndicatorButton::cancel) {
         Gdiplus::Pen pen(ink_color, 1.75f * k);
         pen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
-        const float half = 5 * k;
+        const float half = 3.5f * k;
         g.DrawLine(&pen, cx - half, cy - half, cx + half, cy + half);
         g.DrawLine(&pen, cx - half, cy + half, cx + half, cy - half);
         return;
@@ -324,24 +333,39 @@ void IndicatorWindow::Impl::paint(Gdiplus::Graphics &g) const {
     const float height = static_cast<float>(layout.height);
 
     Gdiplus::GraphicsPath shape;
-    add_round_rect(shape, Gdiplus::RectF(0.5f, 0.5f, width - 1.0f, height - 1.0f), 8 * k);
+    const bool active = layout.meter.Width > 0 || layout.spinner.Width > 0;
+    const float inset = active ? 8 * k : 0;
+    add_round_rect(shape, Gdiplus::RectF(0.5f, inset + 0.5f, width - inset - 1, height - inset - 1),
+                   (active ? 10 : 8) * k);
     Gdiplus::SolidBrush background(gdip_color(p.background, theme.high_contrast ? 255 : 246));
     g.FillPath(&background, &shape);
     Gdiplus::Pen border(gdip_color(p.border), theme.high_contrast ? 2 * k : 1.0f);
     g.DrawPath(&border, &shape);
 
-    for (const auto &button : layout.buttons) paint_button(g, button);
+    // Paint Cancel last, matching its priority in hit_test where the controls overlap.
+    for (auto it = layout.buttons.rbegin(); it != layout.buttons.rend(); ++it) paint_button(g, *it);
 
+    if (active) {
+        Gdiplus::SolidBrush mic(gdip_color(p.text));
+        Gdiplus::GraphicsPath capsule;
+        add_round_rect(capsule, Gdiplus::RectF(16 * k, 16 * k, 6 * k, 10 * k), 3 * k);
+        g.FillPath(&mic, &capsule);
+        Gdiplus::Pen stem(gdip_color(p.text), 1.5f * k);
+        stem.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
+        g.DrawArc(&stem, 13.5f * k, 17 * k, 11 * k, 11 * k, 0.0f, 180.0f);
+        g.DrawLine(&stem, 19 * k, 28 * k, 19 * k, 31 * k);
+        g.DrawLine(&stem, 16 * k, 31 * k, 22 * k, 31 * k);
+    }
     if (layout.meter.Width > 0) {
-        COLORREF bar = theme.high_contrast ? p.accent : theme.dark ? RGB(255, 214, 10) : RGB(255, 149, 0);
-        Gdiplus::SolidBrush brush(gdip_color(bar));
+        g.DrawLine(&border, 81.5f * k, 16 * k, 81.5f * k, 32 * k);
+        Gdiplus::SolidBrush brush(gdip_color(p.accent));
         const double level = std::clamp(state.level, 0.0, 1.0);
-        for (int index = 0; index < 7; ++index) {
-            const double amplitude = level * (0.45 + 0.55 * std::fabs(std::sin(index * 0.8 + tick)));
-            const float bar_height = (8.0f + 12.0f * static_cast<float>(amplitude)) * k;
+        for (int index = 0; index < 5; ++index) {
+            const double amplitude = level * (0.45 + 0.55 * std::fabs(std::sin(index * 0.8)));
+            const float bar_height = (3.0f + 11.0f * static_cast<float>(amplitude)) * k;
             Gdiplus::GraphicsPath path;
             add_round_rect(path,
-                           Gdiplus::RectF(layout.meter.X + index * 6.0f * k,
+                           Gdiplus::RectF(layout.meter.X + (1 + index * 5.0f) * k,
                                           layout.meter.Y + (layout.meter.Height - bar_height) / 2, 3 * k, bar_height),
                            1.5f * k);
             g.FillPath(&brush, &path);
@@ -681,7 +705,6 @@ void IndicatorWindow::set_level(double level) {
     Impl &impl = *impl_;
     if (impl.state.mode != IndicatorMode::recording) return;
     impl.state.level = std::clamp(level, 0.0, 1.0);
-    if (!reduced_motion()) impl.tick += 0.35f;
     impl.render(false);
 }
 

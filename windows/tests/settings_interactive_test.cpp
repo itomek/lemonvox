@@ -64,6 +64,7 @@ struct Fake {
     std::optional<WinPreferences> saved;
     int save_calls = 0;
     int privacy_calls = 0;
+    int diagnostics_calls = 0;
 
     SettingsServices services() {
         SettingsServices services;
@@ -100,6 +101,7 @@ struct Fake {
             saved.emplace(preferences);
             return true;
         };
+        services.open_diagnostics = [this] { ++diagnostics_calls; };
         services.open_microphone_privacy = [this] { ++privacy_calls; };
         return services;
     }
@@ -253,12 +255,11 @@ std::vector<std::string> check_automation(const SettingsWindow &window) {
         {item(window, SettingsControl::cleanup_combo), L"Cleanup model"},
 
         {item(window, SettingsControl::prompt_edit), L"Cleanup prompt"},
-        {item(window, SettingsControl::shortcut_combo), L"Shortcut"},
+        {item(window, SettingsControl::shortcut_combo), L"Dictation shortcut"},
         {item(window, SettingsControl::recorder_edit), L"Custom shortcut"},
-        {item(window, SettingsControl::cancellation_recorder_edit), L"Cancel dictation"},
+        {item(window, SettingsControl::cancellation_recorder_edit), L"Cancellation shortcut"},
         {item(window, SettingsControl::microphone_combo), L"Microphone"},
         {item(window, SettingsControl::refresh_button), L"Refresh models"},
-        {item(window, SettingsControl::advanced_button), L"Advanced…"},
     };
     const HWND status = item(window, SettingsControl::status);
     std::vector<std::string> failures;
@@ -354,6 +355,19 @@ int main() {
         CHECK(elapsed < std::chrono::milliseconds(200));
         std::printf("Settings visible after %lld ms\n",
             static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()));
+        const auto navigate = [&](settings::Page page) {
+            const HWND list = item(window, SettingsControl::categories);
+            CHECK(SendMessageW(list, LB_SETCURSEL, static_cast<WPARAM>(page), 0) != LB_ERR);
+            SendMessageW(window.hwnd(), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(list), LBN_SELCHANGE),
+                reinterpret_cast<LPARAM>(list));
+        };
+        CHECK(IsWindowVisible(item(window, SettingsControl::shortcut_combo)));
+        CHECK(!IsWindowVisible(item(window, SettingsControl::endpoint_edit)));
+        navigate(settings::Page::diagnostics);
+        CHECK(IsWindowVisible(item(window, SettingsControl::diagnostics_button)));
+        click(window, SettingsControl::diagnostics_button);
+        CHECK(fake.diagnostics_calls == 1);
+        navigate(settings::Page::models);
         const auto prerequisite = text_of(item(window, SettingsControl::endpoint_hint));
         CHECK(prerequisite.find(L"Checking server") != std::wstring::npos);
         window.set_server_health(LV_SERVER_HEALTH_CONNECTED);
@@ -414,23 +428,26 @@ int main() {
         }));
         CHECK(combo_items(item(window, SettingsControl::asr_combo)).front() == L"fresh-asr (installed)");
 
-        // Tab order follows native child creation order and wraps. All three
-        // visible, enabled setup actions sit between cleanup execution and the
-        // cleanup prompt, including Cancel setup (an idle no-op).
-        const std::vector<SettingsControl> order{SettingsControl::endpoint_edit, SettingsControl::refresh_button,
+        // Tab stays within the selected page and its sidebar.
+        const auto check_order = [&](const std::vector<SettingsControl> &order) {
+            for (size_t i = 0; i < order.size(); ++i) {
+                const HWND current = item(window, order[i]);
+                const HWND next = item(window, order[(i + 1) % order.size()]);
+                CHECK(IsWindowVisible(current) && IsWindowEnabled(current));
+                CHECK(GetNextDlgTabItem(window.hwnd(), current, FALSE) == next);
+                CHECK(GetNextDlgTabItem(window.hwnd(), next, TRUE) == current);
+            }
+        };
+        check_order({SettingsControl::endpoint_edit, SettingsControl::refresh_button,
             SettingsControl::asr_combo, SettingsControl::cleanup_combo,
+            SettingsControl::prompt_edit, SettingsControl::reset_prompt_button,
             SettingsControl::install_asr_button, SettingsControl::install_cleanup_button,
-            SettingsControl::cancel_install_button, SettingsControl::prompt_edit,
-            SettingsControl::reset_prompt_button, SettingsControl::shortcut_combo, SettingsControl::recorder_edit,
+            SettingsControl::cancel_install_button, SettingsControl::categories});
+        navigate(settings::Page::general);
+        check_order({SettingsControl::shortcut_combo, SettingsControl::recorder_edit,
             SettingsControl::cancellation_recorder_edit, SettingsControl::cancellation_clear_button,
-            SettingsControl::microphone_combo, SettingsControl::privacy_button,
-            SettingsControl::advanced_button, SettingsControl::endpoint_edit};
-        for (size_t i = 0; i + 1 < order.size(); ++i) {
-            CHECK(IsWindowVisible(item(window, order[i])));
-            CHECK(IsWindowEnabled(item(window, order[i])));
-            CHECK(GetNextDlgTabItem(window.hwnd(), item(window, order[i]), FALSE) == item(window, order[i + 1]));
-            CHECK(GetNextDlgTabItem(window.hwnd(), item(window, order[i + 1]), TRUE) == item(window, order[i]));
-        }
+            SettingsControl::microphone_combo, SettingsControl::privacy_button, SettingsControl::categories});
+        navigate(settings::Page::models);
 
         const auto failures = check_automation(window);
         for (const auto &failure : failures) std::fprintf(stderr, "UIA: %s\n", failure.c_str());
@@ -449,10 +466,12 @@ int main() {
         pump_for(400);
         CHECK(window.is_open() && fake.save_calls == 0);
         CHECK(text_of(item(window, SettingsControl::endpoint_error)).find(L"Enter the server endpoint") == 0);
+        navigate(settings::Page::general);
         select_combo(item(window, SettingsControl::microphone_combo), L"Headset");
         CHECK(fake.saved && fake.saved->capture_device_id == L"{dev2}");
         CHECK(fake.saved->endpoint == initial.endpoint);
 
+        navigate(settings::Page::models);
         // Text is debounced; closing immediately flushes the latest valid draft.
         SetWindowTextW(item(window, SettingsControl::endpoint_edit), L"http://localhost:13305/v1");
         SetWindowTextW(item(window, SettingsControl::prompt_edit), L"A custom prompt");
@@ -464,7 +483,7 @@ int main() {
         window.show(saved);
         CHECK(!IsWindowVisible(item(window, SettingsControl::execution_combo)));
         CHECK(!IsWindowVisible(item(window, SettingsControl::routing_note)));
-        click(window, SettingsControl::advanced_button);
+        navigate(settings::Page::advanced);
         CHECK(IsWindowVisible(item(window, SettingsControl::execution_combo)));
         CHECK(IsWindowVisible(item(window, SettingsControl::routing_note)));
         CHECK(!text_of(item(window, SettingsControl::routing_note)).empty());
@@ -474,6 +493,7 @@ int main() {
         CHECK(fake.saved->cleanup_backend == LV_CLEANUP_BACKEND_GENERIC);
         CHECK(fake.saved->cleanup_thinking == LV_CLEANUP_THINKING_SERVER_DEFAULT);
 
+        navigate(settings::Page::general);
         // Binding rejection preserves the last working trigger while other fields save.
         fake.apply_fails = true;
         select_combo(item(window, SettingsControl::shortcut_combo), L"Left Alt once");
@@ -530,6 +550,7 @@ int main() {
         focus(window, SettingsControl::cancellation_recorder_edit);
         send_keys(window.hwnd(), {{VK_SHIFT, false}, {VK_ESCAPE, false}, {VK_ESCAPE, true}, {VK_SHIFT, true}});
         CHECK(text_of(item(window, SettingsControl::cancellation_recorder_edit)) == L"Shift+Esc");
+        navigate(settings::Page::models);
         click(window, SettingsControl::reset_prompt_button);
         pump_for(400);
         CHECK(fake.saved->cleanup_prompt == kDefaultPrompt);

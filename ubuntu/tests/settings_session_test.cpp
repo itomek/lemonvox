@@ -133,7 +133,7 @@ int main(int argc, char **argv) {
     auto edit = [&](const char *title, const std::string &text) { auto *w = row(widget, title); assert(w); gtk_editable_set_text(GTK_EDITABLE(w), text.c_str()); };
     auto select = [&](const char *title, guint index) { auto *w = row(widget, title); assert(w); adw_combo_row_set_selected(ADW_COMBO_ROW(w), index); };
     auto *prompt = GTK_TEXT_VIEW(type(widget, GTK_TYPE_TEXT_VIEW)); assert(prompt);
-    adw_preferences_window_set_visible_page_name(ADW_PREFERENCES_WINDOW(widget), "Models");
+    gtk_stack_set_visible_child_name(gtk_stack_sidebar_get_stack(GTK_STACK_SIDEBAR(type(widget, GTK_TYPE_STACK_SIDEBAR))), "Models");
     spin([&] { return gtk_widget_get_mapped(GTK_WIDGET(prompt)); });
     assert(gtk_widget_grab_focus(GTK_WIDGET(prompt)));
     assert(gtk_window_get_focus(GTK_WINDOW(widget)) == GTK_WIDGET(prompt));
