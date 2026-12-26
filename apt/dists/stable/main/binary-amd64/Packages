@@ -1,23 +1,22 @@
 Package: lemonvox
 Architecture: amd64
-Version: 0.2.7
+Version: 0.2.8
 Priority: optional
 Section: utils
 Maintainer: LemonVox contributors <noreply@invalid>
-Depends: libc6 (>= 2.38), libstdc++6 (>= 13), libgcc-s1 (>= 12), libglib2.0-0t64 (>= 2.80), libadwaita-1-0 (>= 1.5), libgtk-4-1 (>= 4.14), libsoup-3.0-0 (>= 3.4), libgstreamer1.0-0 (>= 1.24), libgstreamer-plugins-base1.0-0 (>= 1.24), gstreamer1.0-pulseaudio, gstreamer1.0-plugins-good, pipewire-pulse, gnome-shell (>= 46), gsettings-desktop-schemas
-Filename: pool/main/l/lemonvox/lemonvox_0.2.7_amd64.deb
-Size: 351808
-MD5sum: e643713ebf024e99b198fbe18a66138d
-SHA1: ff9c472d119c7871eeac818bcf37eb4663610de4
-SHA256: 1f13f13febd7ddd7e762224ab32bd33ddcdee00c642e9cce9fdc76aac6ca9d28
-SHA512: f16222e294d1b0fb38a12ea850b51d681b837532d677031c0585e207921e945a3d425d01c3d8f7932aef083b01cae3f771e4f6f7e7219e390275795dca74cb20
+Depends: libc6 (>= 2.38), libstdc++6 (>= 13), libgcc-s1 (>= 12), libglib2.0-0t64 (>= 2.80), libadwaita-1-0 (>= 1.5), libgtk-4-1 (>= 4.14), libsoup-3.0-0 (>= 3.4), libcurl4t64, libssl3t64, libdrm-amdgpu1, libzstd1, zlib1g, ca-certificates, libgstreamer1.0-0 (>= 1.24), libgstreamer-plugins-base1.0-0 (>= 1.24), gstreamer1.0-pulseaudio, gstreamer1.0-plugins-good, pipewire-pulse, gnome-shell (>= 46), gsettings-desktop-schemas
+Filename: pool/main/l/lemonvox/lemonvox_0.2.8_amd64.deb
+Size: 6061550
+MD5sum: bbc137da86c42e9bbace72ae09067fc2
+SHA1: aac3b76b63a1d4f91f8fde6c62cf884aac155e6a
+SHA256: 8dd473613be2dc9cd311cff5006caf19c9b2e79cb5f8ae39cfaf95510c89667a
+SHA512: 773a5594a79cdad01a972c2228560c73f4edc7e834ad1ec993686302e5e88e4980d0bd4fe93782151b949cf77f94d0df7c715b07b2226c7a451cacaa589b4fd6
 Homepage: https://github.com/itomek/lemonvox
 Description: Local-first desktop dictation for Ubuntu GNOME Wayland
- Requires Lemonade or another OpenAI-compatible server installed
- and running separately on this computer, with audio transcription, chat
- completions and model-discovery metadata supported by LemonVox. Generic API
- compatibility alone is insufficient. Local and remote HTTP/HTTPS endpoints are accepted.
- Lemonade 2026.44.1 is the tested baseline; other servers are unverified.
+ Includes embedded Lemonade. Select and download speech and cleanup models in
+ LemonVox. Existing local and remote HTTP/HTTPS servers can also be configured
+ if they provide audio transcription, chat completions and compatible model
+ discovery.
  The GNOME extension pastes completed dictation at current focus without
  sending Enter. Copy is available if paste cannot be dispatched.
 
