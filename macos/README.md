@@ -12,7 +12,7 @@ Alternatively, download the macOS ZIP from [Releases](https://github.com/itomek/
 extract it, and move **LemonVox.app** to Applications.
 
 Allow Microphone and Accessibility access when prompted. Open Settings to
-[connect your server and select models](../docs/model-setup.md), then use your
+[confirm your server and set up models](../docs/model-setup.md), then use your
 configured shortcut to start and stop dictation. **X** cancels.
 
 ## Help

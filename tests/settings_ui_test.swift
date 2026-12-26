@@ -237,6 +237,29 @@ import AppKit
     precondition(saved?.cleanupContextTokens == 32768 && saved?.cleanupPrompt == "Keep draft")
     precondition(saved?.asrModel == "setup-asr" && saved?.cleanupModel == "existing-cleanup")
     pane.window.close()
+    pane.builtInAvailable = true
+    let external = "https://example.invalid/office/v1"
+    var externalConfig = config
+    externalConfig.endpoint = external
+    var rejectSave = false
+    pane.show(config:externalConfig,save:{
+        if rejectSave { throw CocoaError(.fileWriteNoPermission) }
+        saved = $0
+    },close:{})
+    pane.categoryList.selectRowIndexes(IndexSet(integer:1),byExtendingSelection:false)
+    pane.endpoint.stringValue = "http://"
+    pane.controlTextDidChange(Notification(name:NSControl.textDidChangeNotification,object:pane.endpoint))
+    pane.switchServer.performClick(nil)
+    precondition(saved?.endpoint == DictationConfig.builtIn && !pane.endpoint.isEditable)
+    precondition(pane.serverStatus.stringValue.contains(DictationConfig.builtIn))
+    rejectSave = true
+    pane.switchServer.performClick(nil)
+    precondition(pane.endpoint.stringValue == DictationConfig.builtIn && !pane.endpoint.isEditable)
+    rejectSave = false
+    pane.switchServer.performClick(nil)
+    precondition(saved?.endpoint == external && pane.endpoint.isEditable)
+    precondition(pane.serverStatus.stringValue.contains("Existing server"))
+    pane.window.close()
     print("PASS: native setup requires consent, reports failures, preserves settings and newer selections, and rejects stale endpoint completions")
 }
 
@@ -384,7 +407,8 @@ import AppKit
                 for row in 0..<4 {
                     pane.categoryList.selectRowIndexes(IndexSet(integer:row), byExtendingSelection:false)
                     precondition(pane.serverRequirement.window === pane.window && !pane.serverRequirement.isHidden)
-                    precondition(pane.serverRequirement.stringValue.contains("Requires Lemonade") == (health == LV_SERVER_HEALTH_DISCONNECTED))
+                    precondition(pane.serverStatus.stringValue.contains("Existing server"))
+                    precondition(pane.serverStatus.stringValue.contains("unavailable") == (health == LV_SERVER_HEALTH_DISCONNECTED))
                     precondition(pane.serverStatus.stringValue.contains("connected") == (health == LV_SERVER_HEALTH_CONNECTED))
                     precondition(pane.serverIndicator.contentTintColor == (health == LV_SERVER_HEALTH_CONNECTED ? NSColor.systemGreen : health == LV_SERVER_HEALTH_DISCONNECTED ? NSColor.systemRed : NSColor.secondaryLabelColor))
                     precondition(pane.serverRequirement.visibleRect.contains(pane.serverRequirement.bounds))

@@ -140,16 +140,16 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 20; ++i)
         gtk_text_buffer_set_text(gtk_text_view_get_buffer(prompt), ("Blur prompt " + std::to_string(i)).c_str(), -1);
     assert(saved.cleanup_prompt == "Original prompt 14."); // Debounce has not fired.
-    assert(gtk_widget_grab_focus(row(widget, "API endpoint")));
+    assert(gtk_widget_grab_focus(row(widget, "Lemonade in use")));
     // Focus-controller leave must flush synchronously, before the 350ms timer.
     assert(gtk_window_get_focus(GTK_WINDOW(widget)) != GTK_WIDGET(prompt));
     assert(saved.cleanup_prompt == "Blur prompt 19" && store.load().cleanup_prompt == "Blur prompt 19");
     assert(s.core->phase() == WorkflowPhase::recording);
     std::cout << "PASS: rapid prompt edits flush on actual focus leave before debounce; recording preserved\n";
     // Every Settings category is changed while the production core records.
-    edit("API endpoint", "invalid draft");
+    edit("Lemonade in use", "invalid draft");
     select("Theme", 2); assert(saved.appearance == "dark" && saved.endpoint == endpoint);
-    edit("API endpoint", next_endpoint);
+    edit("Lemonade in use", next_endpoint);
     select("Transcription model", 2); select("Cleanup model", 2);
     select("API and thinking behavior", 2);
     auto *debug = type(row(widget, "Debug traces"), GTK_TYPE_SWITCH); assert(debug);

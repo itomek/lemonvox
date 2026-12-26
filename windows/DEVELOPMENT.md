@@ -10,11 +10,10 @@ Run these commands from the repository root.
 - No other SDKs or runtimes: the host uses only in-box Win32 libraries and links the C runtime
   statically, so `LemonVox.exe` has no redistributable dependency.
 - Run: Windows 11; the released x64 executable also supports ARM64 emulation.
-- Install and run Lemonade separately, or another compatible server on this PC or a remote machine.
-  HTTP/HTTPS endpoints ending in /v1 (including /api/v1) are supported. The server must provide audio transcription, chat
-  completions and discoverable compatible model metadata; OpenAI API compatibility alone
-  does not guarantee model discovery or successful dictation. LemonVox neither installs nor
-  starts the server. Lemonade is the tested baseline below; other servers need verification.
+- Use the bundled Lemonade from the installer ZIP or connect to an existing server.
+  Standalone developer builds use an existing server. HTTP/HTTPS endpoints ending in
+  `/v1` are supported. A compatible server provides audio transcription, chat
+  completions and discoverable model metadata.
 
 ## Recording duration diagnostics
 
@@ -78,12 +77,13 @@ active or focused (ctest `ui_demo_smoke`).
 powershell -NoProfile -ExecutionPolicy Bypass -File windows\scripts\package.ps1 -Output $env:TEMP\lv-pkg -Version 0.1.0
 ```
 
+The packager uses Python 3 to download and verify the pinned Lemonade runtime. It
 builds Release, runs the hosted-safe tests and writes `LemonVox-<version>-windows-x64.zip`,
 its `.sha256`, the standalone `LemonVox-<version>-windows-x64.exe`, and
 `SHA256SUMS-windows-x64.txt`. `VERSION.txt` in the zip (also exported as
 `VERSION-windows-x64.txt`) records the version, source commit (flagging uncommitted
 changes), architecture and compiler. The zip contains `LemonVox.exe`, `install.ps1`,
-`uninstall.ps1`, `README.txt`, license files.
+`uninstall.ps1`, `README.txt`, license files, and the built-in `Lemonade` directory.
 
 `install.ps1` installs per user to `%LOCALAPPDATA%\Programs\LemonVox` (no elevation), adds a Start
 menu shortcut, an Apps & features entry and optionally `-StartAtSignIn`. Re-running it updates in

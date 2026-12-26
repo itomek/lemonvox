@@ -25,7 +25,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes \
             cmake ninja-build build-essential pkg-config apt-utils gnupg debhelper lintian \
-            libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev \
+            libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev libcurl4-openssl-dev libdrm-amdgpu1 \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             gstreamer1.0-plugins-good gstreamer1.0-pulseaudio \
             gjs gnome-shell libglib2.0-bin desktop-file-utils \
@@ -102,7 +102,7 @@ jobs:
           apt-get update
           apt-get install --yes --no-install-recommends \
             build-essential cmake pkgconf debhelper lintian python3 \
-            libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev \
+            libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev libcurl4-openssl-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             gjs dbus-daemon libglib2.0-bin desktop-file-utils gnome-shell \
             gstreamer1.0-pulseaudio gstreamer1.0-plugins-good pipewire-pulse

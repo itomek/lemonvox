@@ -314,7 +314,7 @@ StatusText catalog_status(const SettingsCatalogResult &result, const std::wstrin
     return {L"", false};
 }
 
-Layout compute_layout(int dpi, int line_height, const MeasureText &measure, Page page) {
+Layout compute_layout(int dpi, int line_height, const MeasureText &measure, Page page, bool show_switch) {
     const auto s = [dpi](int value) { return MulDiv(value, dpi, 96); };
     const auto at = [](Layout &layout, SettingsControl control, int x, int y, int w, int h) {
         layout.rects[static_cast<int>(control)] = RECT{x, y, x + w, y + h};
@@ -367,7 +367,11 @@ Layout compute_layout(int dpi, int line_height, const MeasureText &measure, Page
         at(layout, SettingsControl::endpoint_label, margin, y, inner, line_height);
         y += line_height + label_gap;
         const int refresh_w = button_width(SettingsControl::refresh_button, 120);
-        at(layout, SettingsControl::endpoint_edit, margin, y, inner - refresh_w - column_gap, row);
+        const int switch_w = show_switch ? button_width(SettingsControl::switch_server_button, 182) : 0;
+        if (show_switch) at(layout, SettingsControl::switch_server_button,
+            margin + inner - refresh_w - column_gap - switch_w, y, switch_w, row);
+        at(layout, SettingsControl::endpoint_edit, margin, y,
+            inner - refresh_w - column_gap - (show_switch ? switch_w + column_gap : 0), row);
         at(layout, SettingsControl::refresh_button, margin + inner - refresh_w, y, refresh_w, row);
         y += row + small_gap;
         const int endpoint_error_h = std::max(line_height, measure(SettingsControl::endpoint_error, inner));

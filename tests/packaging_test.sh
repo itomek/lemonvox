@@ -39,6 +39,11 @@ if [[ $# -gt 0 ]]; then
     test -s "$TASK_APP/Contents/Resources/Sparkle-LICENSE"
     test -s "$TASK_APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
     test -s "$TASK_APP/Contents/Resources/yyjson-LICENSE"
+    TASK_LEMONADE="$TASK_APP/Contents/Resources/Lemonade"
+    test -x "$TASK_LEMONADE/lemond"
+    test -s "$TASK_LEMONADE/LICENSE"
+    test -s "$TASK_LEMONADE/resources/server_models.json"
+    /usr/bin/codesign --verify --strict "$TASK_LEMONADE/lemond"
     test "$(/usr/libexec/PlistBuddy -c 'Print :SUBundleName' "$TASK_APP/Contents/Info.plist")" = LemonVox
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$TASK_APP/Contents/Info.plist")" = LemonVox
     /usr/bin/codesign --verify --deep --strict "$TASK_APP"

@@ -6,14 +6,19 @@ Ubuntu archive inclusion and Snap Store publication.
 
 ## Local package build
 
+Install the [Ubuntu development dependencies](../DEVELOPMENT.md#build-and-run)
+and `libdrm-amdgpu1` before building the project package.
+
 ```sh
 bash scripts/build-ubuntu.sh --output /absolute/new-directory --version X.Y.Z
 ```
 
 The script builds the native host, runs CTest, and writes a reproducible `.deb`,
 checksums and source metadata. It does not install or publish anything. The
-package contains the app, desktop entry, session D-Bus activation file and
-GNOME extension. The inference server and models are separate prerequisites.
+package contains the app, embedded Lemonade, desktop entry, session D-Bus
+activation file and GNOME extension. The build fetches the pinned Lemonade
+archive and verifies its checksum. Users download models in LemonVox after
+installation.
 Published release assets and package versions are immutable.
 
 ## Signed APT repository
@@ -52,10 +57,12 @@ The `debian/` directory prepares a debhelper source package. See
 [`debian/README.source`](../../debian/README.source) for build commands and
 submission prerequisites. It is an **UNRELEASED candidate**, not an official
 archive submission or acceptance.
+It builds from source and uses an external inference server.
 
 ## Snap Store
 
 The adjacent [Snap recipe](snap/snapcraft.yaml) remains a strict-confinement,
 `grade: devel` evaluation. It is not a Store release candidate: host extension
-delivery and service integration are unresolved. See
+delivery and service integration are unresolved. It uses an external inference
+server. See
 [limitations](snap/LIMITATIONS.md).

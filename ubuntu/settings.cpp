@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "embedded_lemonade.h"
 #include "adapters.h"
 #include <glib/gstdio.h>
 #include <sys/stat.h>
@@ -8,7 +9,8 @@ namespace lemonvox::ubuntu {
 SettingsStore::SettingsStore(std::string path) : path_(std::move(path)) {
     if (path_.empty()) path_ = std::string(g_get_user_config_dir()) + "/lemonvox/settings.ini";
 }
-Settings SettingsStore::load() const {
+Settings SettingsStore::load(bool *has_endpoint) const {
+    if (has_endpoint) *has_endpoint = false;
     Settings result;
     auto *key = g_key_file_new();
     if (g_key_file_load_from_file(key, path_.c_str(), G_KEY_FILE_NONE, nullptr)) {
@@ -18,6 +20,7 @@ Settings SettingsStore::load() const {
             if (text) { value = text; g_free(text); }
         };
         get("endpoint", result.endpoint); get("asr_model", result.asr_model);
+        if (has_endpoint) *has_endpoint = g_key_file_has_key(key, "Settings", "endpoint", nullptr);
         get("cleanup_model", result.cleanup_model); get("cleanup_prompt", result.cleanup_prompt);
         if (result.cleanup_prompt == lv_cleanup_previous_default_prompt() ||
             result.cleanup_prompt == lv_cleanup_number_formatting_prompt() ||
@@ -198,6 +201,7 @@ SettingsWindow::SettingsWindow(GtkApplication *app, Settings settings, Save save
     gtk_box_append(content, GTK_WIDGET(pages));
     gtk_box_append(content, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
     health_row_ = ADW_ACTION_ROW(adw_action_row_new());
+    adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(health_row_), FALSE);
     health_icon_ = GTK_IMAGE(gtk_image_new_from_icon_name("network-server-symbolic"));
     adw_action_row_add_prefix(health_row_, GTK_WIDGET(health_icon_));
     auto *footer = GTK_LIST_BOX(gtk_list_box_new());
@@ -259,12 +263,29 @@ SettingsWindow::SettingsWindow(GtkApplication *app, Settings settings, Save save
     adw_action_row_set_subtitle(target, "The GNOME extension pastes once at current keyboard focus when processing finishes. Copy is available if paste cannot be dispatched.");
     adw_preferences_group_add(dictation, GTK_WIDGET(target));
     auto *models_page = page(pages, "Models", "Models & Providers");
-    auto *connection = group(models_page, "Server connection", "Local and remote HTTP/HTTPS endpoints are supported. The separate server manages models, providers and credentials; models marked remote provider send text through that configured provider.");
-    endpoint_ = entry(connection, "API endpoint", settings_.endpoint);
+    auto *connection = group(models_page, "Server connection", "Choose the built-in server or use a local or remote HTTP/HTTPS endpoint. Models marked remote provider send text through the configured provider.");
+    endpoint_ = entry(connection, "Lemonade in use", settings_.endpoint);
+    switch_server_ = GTK_BUTTON(gtk_button_new());
+    external_endpoint_ = LV_DEFAULT_LEMONADE;
+    gtk_widget_set_valign(GTK_WIDGET(switch_server_), GTK_ALIGN_CENTER);
+    auto *server_actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(server_actions, GTK_ALIGN_END);
+    gtk_box_append(GTK_BOX(server_actions), GTK_WIDGET(switch_server_));
+    g_signal_connect(switch_server_, "clicked", G_CALLBACK(+[](GtkButton *, gpointer data) {
+        auto &self = *static_cast<SettingsWindow *>(data);
+        const auto next = self.settings_.endpoint == LV_BUILTIN_LEMONADE
+            ? self.external_endpoint_ : std::string(LV_BUILTIN_LEMONADE);
+        gtk_editable_set_text(GTK_EDITABLE(self.endpoint_), next.c_str());
+        self.flush();
+        if (self.settings_.endpoint == next) refresh_clicked(nullptr, data);
+        else gtk_editable_set_text(GTK_EDITABLE(self.endpoint_), self.settings_.endpoint.c_str());
+    }), this);
+    update_server_choice();
     auto *refresh_button = gtk_button_new_with_label("Refresh models");
     g_signal_connect(refresh_button, "clicked", G_CALLBACK(refresh_clicked), this);
     gtk_widget_set_valign(refresh_button, GTK_ALIGN_CENTER);
-    adw_entry_row_add_suffix(endpoint_, refresh_button);
+    gtk_box_append(GTK_BOX(server_actions), refresh_button);
+    adw_preferences_group_add(connection, server_actions);
     asr_ = combo(connection, "Transcription model"); cleanup_ = combo(connection, "Cleanup model");
     auto *diagnostics_page = page(pages, "Diagnostics", "Diagnostics");
     auto *advanced_page = page(pages, "Advanced", "Advanced");
@@ -354,17 +375,24 @@ SettingsWindow::SettingsWindow(GtkApplication *app, Settings settings, Save save
 SettingsWindow::~SettingsWindow() { flush(); gtk_window_destroy(window_); g_object_unref(window_); }
 void SettingsWindow::present() { gtk_window_present(window_); }
 void SettingsWindow::health(LVServerHealthStatus status) {
-    const char *title = status == LV_SERVER_HEALTH_CONNECTED ? "Server API connected" :
-        status == LV_SERVER_HEALTH_DISCONNECTED ? "Server API unavailable" : "Checking server API…";
-    const char *detail = status == LV_SERVER_HEALTH_DISCONNECTED ?
-        "Run Lemonade or another OpenAI-compatible server separately, then check the saved endpoint. "
-        "Audio transcription, chat completions and supported model-discovery metadata are required." : "";
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(health_row_), title);
-    adw_action_row_set_subtitle(health_row_, detail);
+    server_health_ = status;
+    const bool built_in = settings_.endpoint == LV_BUILTIN_LEMONADE;
+    const auto title = std::string(built_in ? LV_BUILTIN_LEMONADE : "Existing server") +
+        (status == LV_SERVER_HEALTH_CONNECTED ? " connected" :
+         status == LV_SERVER_HEALTH_DISCONNECTED ? " unavailable" : " · Checking…");
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(health_row_), title.c_str());
+    adw_action_row_set_subtitle(health_row_, built_in ? "" : settings_.endpoint.c_str());
     auto *icon = GTK_WIDGET(health_icon_);
     for (const char *style : {"dim-label", "success", "error"}) gtk_widget_remove_css_class(icon, style);
     gtk_widget_add_css_class(icon, status == LV_SERVER_HEALTH_CONNECTED ? "success" :
         status == LV_SERVER_HEALTH_DISCONNECTED ? "error" : "dim-label");
+}
+void SettingsWindow::update_server_choice() {
+    const bool built_in = settings_.endpoint == LV_BUILTIN_LEMONADE;
+    if (!built_in) external_endpoint_ = settings_.endpoint;
+    gtk_editable_set_editable(GTK_EDITABLE(endpoint_), !built_in);
+    gtk_button_set_label(switch_server_, built_in ? "Use Existing Server" : "Use Built-in Lemonade");
+    gtk_widget_set_visible(GTK_WIDGET(switch_server_), built_in || lv_lemonade_available());
 }
 void SettingsWindow::state(const std::string &text, bool recording, bool active, bool has_result, bool has_last_transcription) {
     gtk_label_set_text(state_, text.c_str());
@@ -409,6 +437,7 @@ void SettingsWindow::setup_status(const std::string &text, bool active, const st
     gtk_widget_set_sensitive(GTK_WIDGET(install_cleanup_), !active);
     gtk_widget_set_sensitive(GTK_WIDGET(cancel_install_button_), active);
     gtk_widget_set_sensitive(GTK_WIDGET(endpoint_), !active);
+    gtk_widget_set_sensitive(GTK_WIDGET(switch_server_), !active);
     gtk_widget_set_sensitive(GTK_WIDGET(asr_), !active);
     gtk_widget_set_sensitive(GTK_WIDGET(cleanup_), !active);
     if (!installed.empty()) {
@@ -431,7 +460,8 @@ void SettingsWindow::install(bool asr) {
     const auto info = Protocol::model_setup(catalog, id, asr ? LV_MODEL_ASR : LV_MODEL_CLEANUP, server_available_, installation_supported_);
     if (!info.can_install) { status(info.message); return; }
     auto *dialog = ADW_MESSAGE_DIALOG(adw_message_dialog_new(window_, "Download model through the server?", nullptr));
-    const auto body = "The inference server at " + selection.endpoint + " will download and store “" + id + "”. Model files may be several GB and need network access, free disk space and permission to write the server’s model directory. No existing selection changes until setup succeeds.";
+    const auto destination = selection.endpoint == LV_BUILTIN_LEMONADE ? selection.endpoint : "The server at " + selection.endpoint;
+    const auto body = destination + " will download and store “" + id + "”. Model files may be several GB and need network access, free disk space and permission to write the server’s model directory. No existing selection changes until setup succeeds.";
     gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
     gtk_window_set_destroy_with_parent(GTK_WINDOW(dialog), TRUE);
     adw_message_dialog_set_body(dialog, body.c_str());
@@ -528,7 +558,14 @@ void SettingsWindow::save_field(GObject *object) {
     } else if (!SettingsStore::valid_shortcuts(candidate)) {
         error = "Choose a distinct key combination with Control, Alt or Super. Standalone modifiers are unavailable."; ok = false;
     } else ok = save_(candidate, error);
-    if (ok) settings_ = std::move(candidate);
+    if (ok) {
+        const bool server_changed = candidate.endpoint != settings_.endpoint;
+        settings_ = std::move(candidate);
+        if (server_changed) {
+            update_server_choice();
+            health(server_health_);
+        }
+    }
     auto *label = errors_.at(object);
     auto *control = GTK_IS_WIDGET(object) ? GTK_WIDGET(object) : GTK_WIDGET(prompt_);
     if (ok) gtk_widget_remove_css_class(control, "error");
@@ -564,6 +601,7 @@ void SettingsWindow::status(const std::string &text) {
 }
 void SettingsWindow::refresh_clicked(GtkButton *, gpointer data) {
     auto &self = *static_cast<SettingsWindow *>(data);
+    if (self.setup_active_) return;
     self.status("Loading models…");
     self.refresh_(gtk_editable_get_text(GTK_EDITABLE(self.endpoint_)));
 }

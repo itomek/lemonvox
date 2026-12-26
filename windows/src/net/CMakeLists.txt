@@ -1,4 +1,6 @@
 add_library(lv_net STATIC winhttp_transport.cpp model_catalog.cpp server_health.cpp)
+target_sources(lv_net PRIVATE "${LEMONVOX_ROOT}/runtime/embedded_lemonade.cpp")
+target_include_directories(lv_net PRIVATE "${LEMONVOX_ROOT}/third_party/yyjson")
 target_link_libraries(lv_net PUBLIC lv_common PRIVATE winhttp)
 lemonvox_win_target(lv_net)
 

@@ -99,6 +99,6 @@ struct Layout {
     int row_height = 0;
 };
 using MeasureText = std::function<int(SettingsControl control, int width)>;
-Layout compute_layout(int dpi, int line_height, const MeasureText &measure, Page page);
+Layout compute_layout(int dpi, int line_height, const MeasureText &measure, Page page, bool show_switch = false);
 
 } // namespace lemonvox::win::settings

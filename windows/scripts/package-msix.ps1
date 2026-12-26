@@ -32,6 +32,8 @@ foreach ($name in 'LemonVox.exe', 'lemonvox.ico', 'LICENSE.txt', 'THIRD_PARTY_NO
     if (-not (Test-Path -LiteralPath (Join-Path $source $name) -PathType Leaf)) { throw "Package is missing $name" }
 }
 Assert-X64Executable (Join-Path $source 'LemonVox.exe')
+$lemonade = Join-Path $source 'Lemonade'
+Assert-X64Executable (Join-Path $lemonade 'lemond.exe')
 $outputPath = [IO.Path]::GetFullPath($Output)
 if (Test-Path -LiteralPath $outputPath) { throw "Output must be a new directory: $outputPath" }
 $sdkRoot = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -Name KitsRoot10).KitsRoot10
@@ -48,6 +50,7 @@ New-Item -ItemType Directory $assets | Out-Null
 foreach ($name in 'LemonVox.exe', 'LICENSE.txt', 'THIRD_PARTY_NOTICES.txt', 'VERSION.txt') {
     Copy-Item -LiteralPath (Join-Path $source $name) -Destination $stage
 }
+Copy-Item -LiteralPath $lemonade -Destination $stage -Recurse
 # Reuse the existing mark; no new branding or image-generation dependency.
 Add-Type -AssemblyName System.Drawing
 $icoBytes = [IO.File]::ReadAllBytes((Join-Path $source 'lemonvox.ico'))
@@ -92,7 +95,7 @@ $manifest = @"
  <Resources><Resource Language="en-US" /></Resources>
  <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" /></Dependencies>
  <Applications><Application Id="LemonVox" Executable="LemonVox.exe" EntryPoint="Windows.FullTrustApplication">
-  <uap:VisualElements DisplayName="LemonVox" Description="Requires separate local Lemonade or a compatible OpenAI server"
+  <uap:VisualElements DisplayName="LemonVox" Description="Desktop dictation with built-in Lemonade"
    BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
  </Application></Applications>
  <Capabilities><Capability Name="internetClient" /><rescap:Capability Name="runFullTrust" /><DeviceCapability Name="microphone" /></Capabilities>

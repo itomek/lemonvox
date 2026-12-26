@@ -112,14 +112,18 @@ PreferencesSnapshot WinPreferences::snapshot() const {
 
 PreferencesStore::PreferencesStore(std::wstring registry_subkey) : subkey_(std::move(registry_subkey)) {}
 
-WinPreferences PreferencesStore::load() const {
+WinPreferences PreferencesStore::load(bool *has_endpoint) const {
+    if (has_endpoint) *has_endpoint = false;
     WinPreferences preferences;
     HKEY key = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, subkey_.c_str(), 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
         return preferences;
     }
     preferences.cleanup_backend = LV_CLEANUP_BACKEND_GENERIC;
-    if (auto value = read_utf8(key, kEndpoint)) preferences.endpoint = std::move(*value);
+    if (auto value = read_utf8(key, kEndpoint)) {
+        preferences.endpoint = std::move(*value);
+        if (has_endpoint) *has_endpoint = true;
+    }
     if (auto value = read_utf8(key, kAsrModel)) preferences.asr_model = std::move(*value);
     if (auto value = read_utf8(key, kCleanupModel)) preferences.cleanup_model = std::move(*value);
     if (auto value = read_utf8(key, kCleanupPrompt)) preferences.cleanup_prompt = std::move(*value);

@@ -24,7 +24,7 @@ struct Settings {
 class SettingsStore {
 public:
     explicit SettingsStore(std::string path = {});
-    Settings load() const;
+    Settings load(bool *has_endpoint = nullptr) const;
     bool save(const Settings &, std::string &error) const;
     const std::string &path() const { return path_; }
     static bool valid_shortcuts(const Settings &);
@@ -59,6 +59,10 @@ private:
     Settings read() const;
     void status(const std::string &);
     GtkWindow *window_ = nullptr;
+    GtkButton *switch_server_ = nullptr;
+    std::string external_endpoint_;
+    LVServerHealthStatus server_health_ = LV_SERVER_HEALTH_CHECKING;
+    void update_server_choice();
     AdwEntryRow *endpoint_ = nullptr, *toggle_ = nullptr, *cancel_ = nullptr;
     AdwComboRow *asr_ = nullptr, *cleanup_ = nullptr, *appearance_ = nullptr, *execution_ = nullptr;
     GtkTextView *prompt_ = nullptr;

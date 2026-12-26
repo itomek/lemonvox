@@ -1,5 +1,6 @@
 #include "net/winhttp_transport.h"
 
+#include "embedded_lemonade.h"
 #include "common/utf.h"
 
 #include <windows.h>
@@ -273,6 +274,8 @@ void WinHttpTransport::send(OperationId operation, TransportRequest request, Tra
     shared_->requests[native->key] = native;
 
     auto reject = [&](AdapterError error) { finish(*native, error_response(error)); };
+
+    if (!route_builtin_lemonade(request)) { reject(AdapterError::network); return; }
 
     bool ok = false;
     const std::wstring url = utf8_to_wide(request.url, &ok);

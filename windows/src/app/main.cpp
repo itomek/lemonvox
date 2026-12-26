@@ -1,5 +1,6 @@
 // LemonVox for Windows: tray utility that binds the global trigger, the
 // nonactivating indicator, Settings and the shared dictation workflow.
+#include "embedded_lemonade.h"
 #include "app/dictation_controller.h"
 #include "app/file_capture.h"
 #include "capture/device_list.h"
@@ -23,6 +24,8 @@
 #include <windows.h>
 #include <objbase.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <filesystem>
 
 #include <chrono>
 #include <cstdio>
@@ -179,7 +182,26 @@ void App::on_foreground(HWND window) {
 }
 
 bool App::run(bool open_settings_at_launch, bool smoke) {
-    preferences_ = std::make_unique<SnapshotPreferences>(store_.load());
+    if (!smoke && sample_wav_.empty()) {
+        std::wstring module(32768, L'\0');
+        const auto length = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
+        PWSTR local_data = nullptr;
+        if (length && length < module.size() &&
+            SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local_data))) {
+            module.resize(length);
+            const auto helper = std::filesystem::path(module).parent_path() / "Lemonade" / "lemond.exe";
+            const auto data = std::filesystem::path(local_data) / "LemonVox" / "Lemonade";
+            lv_lemonade_configure(helper.u8string().c_str(), data.u8string().c_str());
+            CoTaskMemFree(local_data);
+        }
+    }
+    bool has_endpoint = false;
+    auto saved = store_.load(&has_endpoint);
+    if (!has_endpoint && lv_lemonade_available()) {
+        saved.endpoint = lv_lemonade_first_endpoint();
+        store_.save(saved);
+    }
+    preferences_ = std::make_unique<SnapshotPreferences>(std::move(saved));
     const WinPreferences &current = preferences_->current();
 
     capture_ = std::make_unique<WasapiCapture>(executor_, current.capture_device_id);
@@ -253,6 +275,7 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
     apply_trigger_at_launch();
 
     SettingsServices services;
+    services.built_in_available = lv_lemonade_available() != 0;
     services.open_diagnostics = open_diagnostics;
     setup_ = std::make_unique<lemonvox::ModelSetupClient>(*catalog_transport_, SetupTimers::schedule,
         [this](lemonvox::ModelSetupClient::Snapshot view) {
@@ -370,6 +393,7 @@ bool App::run(bool open_settings_at_launch, bool smoke) {
     controller_->shutdown();
     SetupTimers::shutdown(); setup_.reset();
     catalog_transport_->shutdown();
+    lv_lemonade_shutdown();
     executor_.shutdown();
     settings_.reset();
     if (signal_window_) DestroyWindow(signal_window_);

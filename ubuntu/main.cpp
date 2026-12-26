@@ -1,4 +1,5 @@
 #include "adapters.h"
+#include "embedded_lemonade.h"
 #include "settings.h"
 #include "model_setup_client.h"
 #include "diagnostics.h"
@@ -47,7 +48,19 @@ public:
     int run(int argc, char **argv) { return g_application_run(G_APPLICATION(app_), argc, argv); }
 private:
     void startup() {
-        settings_ = store_.load();
+        const auto *snap = g_getenv("SNAP");
+        const auto *snap_data = g_getenv("SNAP_USER_COMMON");
+        const std::string helper = std::string(snap ? snap : "") + "/usr/lib/lemonvox/lemonade/lemond";
+        const std::string data = snap_data ? std::string(snap_data) + "/lemonade"
+            : std::string(g_get_user_data_dir()) + "/lemonvox/lemonade";
+        lv_lemonade_configure(helper.c_str(), data.c_str());
+        bool has_endpoint = false;
+        settings_ = store_.load(&has_endpoint);
+        if (!has_endpoint && lv_lemonade_available()) {
+            settings_.endpoint = lv_lemonade_first_endpoint();
+            std::string error;
+            store_.save(settings_, error);
+        }
         native::apply_appearance(settings_); native::apply_extension_shortcuts(settings_);
         diagnostics_.set_debug(settings_.debug);
         refresh_palette();
@@ -363,6 +376,7 @@ private:
         if (health_source_) { g_source_remove(health_source_); health_source_ = 0; }
         health_transport_.shutdown(); lv_server_health_reset(&health_);
         setup_.reset(); discovery_.shutdown(); clear_result();
+        lv_lemonade_shutdown();
         if (palette_source_) { g_source_remove(palette_source_); palette_source_ = 0; }
         if (style_signal_) { g_signal_handler_disconnect(adw_style_manager_get_default(), style_signal_); style_signal_ = 0; }
         if (registration_) {
