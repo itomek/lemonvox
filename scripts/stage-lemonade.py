@@ -65,8 +65,10 @@ def stage(platform: str, output: Path) -> None:
     defaults_path.write_text(json.dumps(defaults, indent=2) + "\n", encoding="utf-8")
     catalog_path = resources / "server_models.json"
     catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    # The pinned upstream build has Moonshine but no Whisper backend on Linux ARM64.
+    transcription = "moonshine" if platform == "ubuntu-arm64" else "whispercpp"
     dictation_models = {name: model for name, model in catalog.items()
-                        if model["recipe"] in {"whispercpp", "llamacpp"}}
+                        if model["recipe"] in {transcription, "llamacpp"}}
     catalog_path.write_text(json.dumps(dictation_models, indent=2) + "\n", encoding="utf-8")
 
 

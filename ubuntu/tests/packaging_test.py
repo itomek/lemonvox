@@ -122,7 +122,8 @@ class UbuntuPackagingContractTest(unittest.TestCase):
             self.assertTrue(os.access(helper / "lemond", os.X_OK))
             catalog = json.loads((helper / "resources/server_models.json").read_text())
             recipes = {model["recipe"] for model in catalog.values()}
-            self.assertTrue({"whispercpp", "llamacpp"}.issubset(recipes), recipes)
+            transcription = "moonshine" if fields["Architecture"] == "arm64" else "whispercpp"
+            self.assertEqual(recipes, {transcription, "llamacpp"})
             # A second extraction represents a staged package replacement. It
             # proves payload paths can be overlaid without touching host state.
             subprocess.run(["dpkg-deb", "-x", str(package), str(stage)], check=True)

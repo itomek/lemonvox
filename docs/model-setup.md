@@ -17,7 +17,8 @@ remembers the selected server and shows an error if it goes offline.
 The built-in server has its own configuration and model files. Download the
 selected models during setup. The server installs the required inference
 engines when first needed. After the local engines and weights are present,
-dictation can run offline.
+dictation can run offline. On Ubuntu ARM64, the built-in catalog offers
+Moonshine for transcription. The other bundled platforms offer Whisper.
 
 Choose a speech recognition model for transcription and a compatible text model
 for cleanup. Settings distinguishes an empty selection, an uninstalled catalog
