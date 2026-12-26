@@ -46,6 +46,7 @@ struct SettingsDevice {
 // callback is invoked on the UI thread that owns the window. Unset callbacks
 // are treated as no-ops (refresh then never completes; save succeeds).
 struct SettingsServices {
+    bool built_in_available = false;
     // Asynchronous model inventory fetch for `endpoint` (UTF-8). `done` must be
     // called exactly once, on the UI thread. A newer request supersedes older
     // ones: the window ignores stale completions, and the service may cancel them.
@@ -109,6 +110,7 @@ enum class SettingsControl : int {
     diagnostics_note,
     diagnostics_button,
     appearance_note,
+    switch_server_button,
     count,
 };
 

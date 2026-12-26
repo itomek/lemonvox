@@ -22,6 +22,20 @@ function Rejects([scriptblock]$action, [string]$message) {
 Assert (Test-Path $msixScript) 'MSIX packaging script is missing'
 Assert (Test-Path $wingetScript) 'WinGet manifest generator is missing'
 Assert (-not (Test-Path $Output)) 'Tests require a new output directory'
+$lemonadeSource = Join-Path $PackageDirectory 'Lemonade'
+foreach ($name in 'lemond.exe', 'LICENSE', 'lemonade-hip-probe.exe', 'resources\server_models.json',
+    'resources\backend_versions.json', 'resources\defaults.json') {
+    Assert (Test-Path -LiteralPath (Join-Path $lemonadeSource $name) -PathType Leaf) "Built-in Lemonade is missing $name"
+}
+function Assert-LemonadePayload([string]$package) {
+    $runtime = (Resolve-Path -LiteralPath $lemonadeSource).Path
+    foreach ($file in Get-ChildItem -LiteralPath $runtime -File -Recurse) {
+        $relative = $file.FullName.Substring($runtime.Length + 1)
+        $destination = Join-Path (Join-Path $package 'Lemonade') $relative
+        Assert (Test-Path -LiteralPath $destination -PathType Leaf) "Package is missing Lemonade/$relative"
+        Assert ((Get-FileHash -LiteralPath $destination).Hash -eq (Get-FileHash -LiteralPath $file.FullName).Hash) "Package changed Lemonade/$relative"
+    }
+}
 $sourceVersion = (Get-Content (Join-Path $PackageDirectory 'VERSION.txt') -TotalCount 1).Trim()
 $packageRoot = Split-Path ([IO.Path]::GetFullPath($PackageDirectory)) -Parent
 $standalone = Join-Path $packageRoot "LemonVox-$sourceVersion-windows-x64.exe"
@@ -38,6 +52,7 @@ New-Item -ItemType Directory $fixture | Out-Null
 foreach ($name in 'LemonVox.exe', 'LICENSE.txt', 'THIRD_PARTY_NOTICES.txt', 'VERSION.txt') {
     Copy-Item -LiteralPath (Join-Path $PackageDirectory $name) -Destination $fixture
 }
+Copy-Item -LiteralPath $lemonadeSource -Destination $fixture -Recurse
 Copy-Item -LiteralPath $IconPath -Destination (Join-Path $fixture 'lemonvox.ico')
 $msixArgs = @{
     PackageDirectory = $fixture; PackageName = 'LemonVox.LocalPreview'
@@ -53,8 +68,12 @@ foreach ($invalid in '0.1.0.0', '1.0.0.1', '1.65536.0.0', '1.0.0') {
 $package = @(Get-ChildItem $msixArgs.Output -Filter '*.msix')
 Assert ($package.Count -eq 1) 'Expected one unsigned MSIX'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+$unpackedZip = Join-Path $Output 'installer-zip'
+[IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $packageRoot "LemonVox-$sourceVersion-windows-x64.zip"), $unpackedZip)
+Assert-LemonadePayload $unpackedZip
 $unpacked = Join-Path $Output 'unpacked'
 [IO.Compression.ZipFile]::ExtractToDirectory($package[0].FullName, $unpacked)
+Assert-LemonadePayload $unpacked
 [xml]$manifest = Get-Content (Join-Path $unpacked 'AppxManifest.xml') -Raw
 Assert ($manifest.Package.Identity.Name -eq 'LemonVox.LocalPreview') 'Wrong package identity'
 Assert ($manifest.Package.Identity.Publisher -eq 'CN=LemonVox Preview & Co') 'Publisher XML escaping failed'

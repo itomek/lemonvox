@@ -2,23 +2,25 @@ LemonVox for Windows
 ====================
 
 LemonVox turns speech into text in the app you are using. It sends audio and
-the transcript to a Lemonade server you run yourself.
+the transcript to the server selected in LemonVox Settings.
 
 Requirements
 - Windows 11 x64. This is the only tested configuration (see VERSION.txt and
   the repository's windows/README.md); Windows 10 and Arm64 are untested.
-- Lemonade installed and running, with a transcription model (for example
-  Whisper-Base) and a chat model downloaded. LemonVox does not install,
-  start or update Lemonade. Default endpoint: http://127.0.0.1:13305/v1
-- Model download is separate from loading a downloaded model into memory.
-  Settings > Set up offers explicit downloads only for a supported server;
-  confirm the named model and allow several GB of server disk space. Otherwise
-  use the server model manager, then Refresh models. No background download.
+- The ZIP includes built-in Lemonade. On first setup, LemonVox reuses a
+  compatible server at http://127.0.0.1:13305/v1 when one is running.
+  Otherwise it starts the built-in server. Settings shows the selected
+  server and lets you switch or enter an existing server address.
+- Choose a transcription model and a cleanup model. Use Set up to download
+  each missing model on a supported Lemonade server. Allow internet access
+  and several GB for downloads. Models managed by another server can be
+  downloaded through that server's model manager, then found using Refresh models.
 
 Install / update
   powershell -ExecutionPolicy Bypass -File install.ps1 [-StartAtSignIn]
 Installs for the current user only into %LOCALAPPDATA%\Programs\LemonVox.
-No administrator rights are needed or used. Re-run to update; settings are kept.
+No administrator rights are needed or used. Re-run to update. Settings and
+built-in model downloads are kept.
 
 Uninstall
   Apps & features > LemonVox > Uninstall, or

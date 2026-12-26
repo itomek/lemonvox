@@ -2,7 +2,7 @@
 
 ## Purpose
 
-LemonVox turns speech into text in the desktop app being used. It provides a small recording interface and sends transcription and cleanup requests to a configured Lemonade or another compatible OpenAI API server running separately. Current implementations accept local and remote HTTP/HTTPS endpoints ending in /v1 and require transcription, chat completion, and compatible model-discovery metadata. OpenAI chat compatibility alone does not establish compatibility.
+LemonVox turns speech into text in the desktop app being used. It provides a small recording interface and sends transcription and cleanup requests to built-in Lemonade or a configured compatible OpenAI API server. Current implementations accept local and remote HTTP/HTTPS endpoints ending in /v1 and require transcription, chat completion, and compatible model-discovery metadata. OpenAI chat compatibility alone does not establish compatibility.
 
 The first milestone is a usable macOS app. Windows and Ubuntu are planned ports; the shared pipeline should make further community ports practical.
 
@@ -31,9 +31,9 @@ For example, “um send Alex the 14 invoices on Friday” should become “Send 
 
 ## Configuration and data
 
-Settings provide the Lemonade endpoint, ASR model, cleanup model, cleanup prompt, separate dictation and cancellation shortcuts, and appearance. Windows retains its existing target policy. The Mac dictation default is Command twice, with configurable regular combinations and modifier double taps; its cancellation default is Right Command–Escape. Windows and Ubuntu are planned to default to Alt twice for dictation and must provide an equivalent configurable cancellation action in their native settings. Dictation and cancellation choices must be distinct.
+Settings show the active server source and connection status. With no saved server, packages with built-in Lemonade reuse a compatible Lemonade on the default loopback endpoint or start their own authenticated loopback process. A saved selection persists even when unreachable. Only the app-owned process is shut down with LemonVox. Settings also provide the server endpoint, ASR model, cleanup model, cleanup prompt, separate dictation and cancellation shortcuts, and appearance. Windows retains its existing target policy. The Mac dictation default is Command twice, with configurable regular combinations and modifier double taps; its cancellation default is Right Command–Escape. Windows and Ubuntu are planned to default to Alt twice for dictation and must provide an equivalent configurable cancellation action in their native settings. Dictation and cancellation choices must be distinct.
 
-The native app monitors its saved endpoint independently of Settings. Shared core policy schedules a lightweight models-API check every ten seconds with a three-second deadline. Settings shows neutral checking, green API connectivity, or a red failure plus the server prerequisite. Selected-model readiness is separate; health checks do not run inference or send audio. Endpoint changes and shutdown invalidate pending health results.
+The native app monitors its saved endpoint independently of Settings. Shared core policy schedules a lightweight models-API check every ten seconds with a three-second deadline. Settings shows neutral checking, green API connectivity, or a red connection failure. Selected-model readiness is separate; health checks do not run inference or send audio. Endpoint changes and shutdown invalidate pending health results.
 
 Appearance choices are Auto, Light, and Dark. Auto follows the OS setting; native shells use their platform semantic colors and controls rather than application-specific color treatments.
 
@@ -69,7 +69,7 @@ Capture audio, transcribe through Lemonade, apply configurable conservative clea
 
 Reuse the pipeline and settings; implement and test each platform's shortcut, indicator, capture, permissions, insertion, and packaging. Each native shell must finish capture with Stop or the configured dictation shortcut, cancel/discard with X and its configurable cancellation shortcut, preserve idle keyboard delivery, expose Auto/Light/Dark in native settings, and use platform semantic styling. Ubuntu targets Ubuntu 24.04 and newer on GNOME Wayland; X11, older Ubuntu versions and other distributions are outside scope. Investigate portal/compositor integration and provide an explicit manual-paste path where automatic insertion is unavailable. Report support by tested desktop/session rather than assuming framework support proves OS integration.
 
-Windows distribution is part of this milestone. Publish a launchable x64 EXE and installer ZIP on GitHub Releases and submit the WinGet community package as `LemonVox.LemonVox`. Verify install, launch, upgrade with settings retained, and uninstall. Record source/version/checksum correspondence and the separate Lemonade prerequisite. Microsoft Store publication and Partner Center registration are not required; MSIX tooling remains optional. See [Windows distribution](../windows/DISTRIBUTION.md) for the current release path and validation gates.
+Windows distribution is part of this milestone. Publish a launchable x64 EXE and installer ZIP on GitHub Releases and submit the WinGet community package as `LemonVox.LemonVox`. Verify install, launch, upgrade with settings retained, and uninstall. Record source/version/checksum correspondence and the inference setup for each package. Microsoft Store publication and Partner Center registration are not required; MSIX tooling remains optional. See [Windows distribution](../windows/DISTRIBUTION.md) for the current release path and validation gates.
 
 ## Technical references
 

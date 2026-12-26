@@ -1,5 +1,6 @@
 #include "ui/settings_window.h"
 
+#include "embedded_lemonade.h"
 #include "common/utf.h"
 #include "ui/settings_layout.h"
 
@@ -46,7 +47,7 @@ struct Spec {
 // Each label precedes its control so MSAA/UIA name the control after it and
 // mnemonics (&) move focus to it.
 constexpr Spec kSpecs[kControlCount] = {
-    {L"Server &endpoint", Kind::label},
+    {L"Lemonade in &use", Kind::label},
     {L"", Kind::edit},
     {L"&Refresh models", Kind::button},
     {L"\u25CF Checking server\nChecking the saved server endpoint.", Kind::note},
@@ -81,6 +82,7 @@ constexpr Spec kSpecs[kControlCount] = {
     {L"Review recent dictation events without audio, transcripts or cleanup prompts.", Kind::note},
     {L"&Open diagnostics", Kind::button},
     {L"Appearance\nLemonVox follows your Windows light or dark theme.", Kind::note},
+    {L"Use Built-in Lemonade", Kind::button},
 };
 
 bool system_prefers_dark() {
@@ -196,7 +198,14 @@ public:
     void set_server_health(LVServerHealthStatus status) {
         server_health_ = status;
         if (!hwnd_) return;
-        SetWindowTextW(control(SettingsControl::endpoint_hint), settings::server_health_text(status).c_str());
+        auto text = settings::server_health_text(status);
+        if (original_) {
+            const auto newline = text.find(L'\n');
+            const std::wstring source = original_->endpoint == LV_BUILTIN_LEMONADE ? L"Built-in Lemonade"
+                : L"Existing server · " + utf8_to_wide(original_->endpoint);
+            text.replace(newline + 1, std::wstring::npos, source);
+        }
+        SetWindowTextW(control(SettingsControl::endpoint_hint), text.c_str());
         apply_layout(false, nullptr);
         InvalidateRect(control(SettingsControl::endpoint_hint), nullptr, TRUE);
         NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, control(SettingsControl::endpoint_hint), OBJID_CLIENT, CHILDID_SELF);
@@ -375,6 +384,7 @@ private:
         const std::wstring endpoint = utf8_to_wide(current.endpoint);
         SetWindowTextW(control(SettingsControl::endpoint_edit), endpoint.c_str());
         last_endpoint_ = settings::trim(endpoint);
+        update_server_choice(current.endpoint);
         rebuild_models(current.asr_model, current.cleanup_model);
         SetWindowTextW(control(SettingsControl::prompt_edit),
             settings::to_edit_newlines(utf8_to_wide(current.cleanup_prompt)).c_str());
@@ -445,6 +455,14 @@ private:
         GetWindowRect(label, &rect);
         if (measure(SettingsControl::status, rect.right - rect.left) > rect.bottom - rect.top) apply_layout(false, nullptr);
         NotifyWinEvent(EVENT_OBJECT_LIVEREGIONCHANGED, label, OBJID_CLIENT, CHILDID_SELF);
+    }
+
+    void update_server_choice(const std::string &endpoint) {
+        const bool built_in = endpoint == LV_BUILTIN_LEMONADE;
+        if (!built_in) external_endpoint_ = endpoint;
+        SendMessageW(control(SettingsControl::endpoint_edit), EM_SETREADONLY, built_in, 0);
+        SetWindowTextW(control(SettingsControl::switch_server_button),
+            built_in ? L"Use Existing Server" : L"Use Built-in Lemonade");
     }
 
     void refresh() {
@@ -680,7 +698,12 @@ private:
             set_status({L"Changes could not be saved. Check access to Windows user settings and try again. Previous settings are retained.", true});
             return;
         }
+        const bool server_changed = preferences.endpoint != old.endpoint;
         original_ = preferences;
+        if (server_changed) {
+            update_server_choice(preferences.endpoint);
+            set_server_health(server_health_);
+        }
     }
 
     void update_font() {
@@ -716,7 +739,8 @@ private:
 
     void apply_layout(bool center, const RECT *suggested) {
         const settings::Layout layout = settings::compute_layout(dpi_, line_height_,
-            [this](SettingsControl which, int width) { return measure(which, width); }, page_);
+            [this](SettingsControl which, int width) { return measure(which, width); }, page_,
+            services_.built_in_available || (original_ && original_->endpoint == LV_BUILTIN_LEMONADE));
         const HDWP batch = BeginDeferWindowPos(kControlCount);
         HDWP positions = batch;
         for (int index = 0; index < kControlCount; ++index) {
@@ -854,6 +878,16 @@ private:
             break;
         case SettingsControl::refresh_button:
             if (code == BN_CLICKED) refresh();
+            break;
+        case SettingsControl::switch_server_button:
+            if (code == BN_CLICKED && !installing_ && original_) {
+                const auto previous = original_->endpoint;
+                const auto next = previous == LV_BUILTIN_LEMONADE ? external_endpoint_ : LV_BUILTIN_LEMONADE;
+                SetWindowTextW(control(SettingsControl::endpoint_edit), utf8_to_wide(next).c_str());
+                save();
+                if (original_->endpoint == next) refresh();
+                else SetWindowTextW(control(SettingsControl::endpoint_edit), utf8_to_wide(previous).c_str());
+            }
             break;
         case SettingsControl::reset_prompt_button:
             if (code == BN_CLICKED) {
@@ -1089,6 +1123,7 @@ private:
     settings::Page page_ = settings::Page::general;
     std::uint64_t generation_ = 0;
     std::wstring last_endpoint_;
+    std::string external_endpoint_ = LV_DEFAULT_LEMONADE;
     StatusText status_;
 
     bool dark_ = false;

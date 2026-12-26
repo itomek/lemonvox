@@ -12,6 +12,7 @@ import json
 import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -101,8 +102,13 @@ class UbuntuPackagingContractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="lemonvox-package-stage-") as directory:
             stage = pathlib.Path(directory) / "root"
             subprocess.run(["dpkg-deb", "-x", str(package), str(stage)], check=True)
+            self.assertEqual(stat.S_IMODE(stage.stat().st_mode), 0o755)
             expected = [
                 "usr/bin/lemonvox",
+                "usr/lib/lemonvox/lemonade/lemond",
+                "usr/lib/lemonvox/lemonade/LICENSE",
+                "usr/lib/lemonvox/lemonade/resources/backend_versions.json",
+                "usr/lib/lemonvox/lemonade/resources/server_models.json",
                 "usr/share/applications/com.itomek.LemonVox.desktop",
                 "usr/share/dbus-1/services/com.itomek.LemonVox.service",
                 "usr/share/gnome-shell/extensions/lemonvox@itomek.com/metadata.json",
@@ -112,6 +118,12 @@ class UbuntuPackagingContractTest(unittest.TestCase):
             ]
             for relative in expected:
                 self.assertTrue((stage / relative).is_file(), relative)
+            helper = stage / "usr/lib/lemonvox/lemonade"
+            self.assertTrue(os.access(helper / "lemond", os.X_OK))
+            catalog = json.loads((helper / "resources/server_models.json").read_text())
+            recipes = {model["recipe"] for model in catalog.values()}
+            transcription = "moonshine" if fields["Architecture"] == "arm64" else "whispercpp"
+            self.assertEqual(recipes, {transcription, "llamacpp"})
             # A second extraction represents a staged package replacement. It
             # proves payload paths can be overlaid without touching host state.
             subprocess.run(["dpkg-deb", "-x", str(package), str(stage)], check=True)

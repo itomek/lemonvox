@@ -8,9 +8,10 @@ the app you’re using.
 If insertion fails, use **Copy Last Transcription** in the LemonVox menu to
 [recover your latest dictated text](docs/last-transcription.md).
 
-## Inference server required
+## Set up dictation
 
-Install and run [Lemonade](https://lemonade-server.ai/), then [connect it to LemonVox](docs/model-setup.md).
+LemonVox can use a running Lemonade server or start its built-in copy.
+[Choose a server and download models](docs/model-setup.md).
 
 ## Install
 
@@ -34,10 +35,7 @@ sudo apt install lemonvox
 
 ### Windows
 
-```powershell
-winget install --id LemonVox.LemonVox --exact --source winget
-```
-
-WinGet pending; [download and setup](windows/README.md).
+[Download the installer ZIP](windows/README.md#install) to install LemonVox
+with built-in Lemonade. The portable WinGet package uses an existing server.
 
 [Issues](https://github.com/itomek/lemonvox/issues) · [License](LICENSE)

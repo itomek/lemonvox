@@ -5,6 +5,7 @@ Builds a Release LemonVox for Windows and packages a per-user installable zip.
 
 .DESCRIPTION
 Produces LemonVox-<version>-windows-x64.zip plus a .sha256 file in -Output.
+Python 3 stages the pinned headless Lemonade runtime in the installable ZIP.
 VERSION.txt in the zip records the version, source commit and toolchain so the
 artifact can be traced to its source. No signing is performed.
 
@@ -40,6 +41,8 @@ Copy-Item (Join-Path $root 'windows\packaging\uninstall.ps1') $stage
 Copy-Item (Join-Path $root 'windows\packaging\README.txt') $stage
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'LICENSE.txt')
 Copy-Item (Join-Path $root 'THIRD_PARTY_NOTICES.md') (Join-Path $stage 'THIRD_PARTY_NOTICES.txt')
+& python (Join-Path $root 'scripts\stage-lemonade.py') windows-x64 (Join-Path $stage 'Lemonade')
+if ($LASTEXITCODE -ne 0) { throw "Unable to stage built-in Lemonade: $LASTEXITCODE" }
 @(
     $Version
     "source: $commit$dirty"
@@ -53,7 +56,7 @@ Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
 $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
 "$hash  $(Split-Path -Leaf $zip)" | Set-Content -Encoding ASCII "$zip.sha256"
 
-# WinGet's portable path downloads this exact EXE, not the script-install ZIP.
+# The standalone EXE and current WinGet route use an external server.
 $standalone = Join-Path $outputPath "LemonVox-$Version-windows-x64.exe"
 Copy-Item -LiteralPath $exe -Destination $standalone
 Copy-Item -LiteralPath (Join-Path $stage 'VERSION.txt') -Destination (Join-Path $outputPath 'VERSION-windows-x64.txt')

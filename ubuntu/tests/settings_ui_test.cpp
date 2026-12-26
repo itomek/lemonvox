@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "embedded_lemonade.h"
 #include <gsk/gsk.h>
 #include <cassert>
 #include <iostream>
@@ -16,6 +17,7 @@ struct Test {
     bool reject_write = false;
     bool show_error = false;
     std::string appearance;
+    std::string refreshed_endpoint;
     lemonvox::ubuntu::Settings saved;
 };
 bool has_label(GtkWidget *widget, const std::string &text) {
@@ -36,6 +38,12 @@ GtkWidget *find_type(GtkWidget *widget, GType type) {
         if (auto *found = find_type(child, type)) return found;
     return nullptr;
 }
+GtkWidget *find_button(GtkWidget *widget, const char *label) {
+    if (GTK_IS_BUTTON(widget) && g_strcmp0(gtk_button_get_label(GTK_BUTTON(widget)), label) == 0) return widget;
+    for (auto *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child))
+        if (auto *found = find_button(child, label)) return found;
+    return nullptr;
+}
 gboolean snapshot(gpointer data) {
     auto &test = *static_cast<Test *>(data);
     auto *windows = gtk_application_get_windows(test.app);
@@ -43,13 +51,13 @@ gboolean snapshot(gpointer data) {
     auto *window = GTK_WINDOW(windows->data);
     assert(std::string(gtk_window_get_title(window)) == "LemonVox Settings");
     auto *widget = GTK_WIDGET(window);
-    const auto expected = test.health_status == LV_SERVER_HEALTH_CONNECTED ? "Server API connected" :
-        test.health_status == LV_SERVER_HEALTH_DISCONNECTED ? "Server API unavailable" : "Checking server API…";
+    const auto expected = test.health_status == LV_SERVER_HEALTH_CONNECTED ? "Existing server connected" :
+        test.health_status == LV_SERVER_HEALTH_DISCONNECTED ? "Existing server unavailable" : "Existing server · Checking…";
     assert(has_label(widget, expected));
     assert(!has_label(widget, "Server required"));
     assert(!has_label(widget, "Save settings"));
     if (test.show_error)
-        assert(has_label(widget, "API endpoint: Use an HTTP/HTTPS endpoint ending in /v1, without credentials, query or fragment."));
+        assert(has_label(widget, "Lemonade in use: Use an HTTP/HTTPS endpoint ending in /v1, without credentials, query or fragment."));
     auto *style = adw_style_manager_get_default();
     if (test.appearance != "auto")
         assert(static_cast<bool>(adw_style_manager_get_dark(style)) == (test.appearance == "dark"));
@@ -103,6 +111,7 @@ int main(int argc, char **argv) {
     // Use only synthetic selections; this harness never contacts an endpoint.
     settings.asr_model = "Whisper-Base";
     settings.cleanup_model = "Gemma-4-E4B-it-GGUF";
+    lv_lemonade_configure("/proc/self/exe", "/unused");
     test.app = GTK_APPLICATION(adw_application_new("com.itomek.LemonVox.SettingsTest", G_APPLICATION_NON_UNIQUE));
     struct Start { Test *test; lemonvox::ubuntu::Settings settings; } start{&test, settings};
     g_signal_connect(test.app, "activate", G_CALLBACK(+[](GtkApplication *app, gpointer data) {
@@ -113,7 +122,7 @@ int main(int argc, char **argv) {
                 if (test.reject_write) { error = "Simulated persistence failure"; return false; }
                 test.saved = value; ++test.saves;
                 lemonvox::ubuntu::apply_appearance(value); return true;
-            }, [](const auto &) {}, [] {}, [](const auto &) {});
+            }, [&test](const auto &endpoint) { test.refreshed_endpoint = endpoint; }, [] {}, [](const auto &) {});
         lemonvox::ProtocolModel transcription;
         transcription.id = start.settings.asr_model;
         transcription.asr = true;
@@ -133,12 +142,25 @@ int main(int argc, char **argv) {
         assert(test.saves == 0);
         test.window->models({transcription, cleanup}, "Synthetic model inventory for screenshot review.");
         assert(test.saves == 0);
-        auto *endpoint = find_row(widget, "API endpoint");
+        auto *endpoint = find_row(widget, "Lemonade in use");
         auto *appearance = find_row(widget, "Theme");
         auto *debug_row = find_row(widget, "Debug traces");
         assert(endpoint && appearance && debug_row);
         auto *debug = GTK_SWITCH(find_type(debug_row, GTK_TYPE_SWITCH));
         assert(debug);
+        auto *switch_server = find_button(widget, "Use Built-in Lemonade");
+        assert(switch_server && gtk_widget_get_visible(switch_server));
+        g_signal_emit_by_name(switch_server, "clicked");
+        assert(test.saved.endpoint == LV_BUILTIN_LEMONADE && test.refreshed_endpoint == LV_BUILTIN_LEMONADE);
+        assert(!gtk_editable_get_editable(GTK_EDITABLE(endpoint)));
+        test.window->health(LV_SERVER_HEALTH_DISCONNECTED);
+        assert(has_label(widget, "Built-in Lemonade unavailable"));
+        assert(find_button(widget, "Use Existing Server") == switch_server);
+        g_signal_emit_by_name(switch_server, "clicked");
+        assert(test.saved.endpoint == start.settings.endpoint && test.refreshed_endpoint == start.settings.endpoint);
+        assert(gtk_editable_get_editable(GTK_EDITABLE(endpoint)));
+        test.window->models({transcription, cleanup}, "Synthetic model inventory for screenshot review.");
+        test.window->health(test.health_status);
         gtk_editable_set_text(GTK_EDITABLE(endpoint), "invalid endpoint");
         gtk_switch_set_active(debug, TRUE);
         assert(test.saved.debug && test.saved.endpoint == start.settings.endpoint);

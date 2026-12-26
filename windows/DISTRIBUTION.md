@@ -1,11 +1,10 @@
 # Windows distribution
 
 Windows distribution is part of the Windows milestone. The supported build target is
-Windows 11 x64. Every channel requires separately installed Lemonade or another
-OpenAI-compatible server running locally or remotely. Local and remote HTTP/HTTPS endpoints are supported.
-The server must expose audio transcription, chat completions and discoverable compatible
-model metadata; a generic OpenAI-compatible API alone is insufficient. Lemonade is the
-tested baseline; other servers require verification. The app runs at normal user integrity.
+Windows 11 x64. The installer ZIP and optional MSIX include built-in Lemonade. The
+standalone EXE and current WinGet package connect to an existing server. Existing local
+and remote HTTP/HTTPS endpoints are supported when the server provides audio transcription,
+chat completions and discoverable compatible model metadata. The app runs at normal user integrity.
 
 The required public channels are GitHub Releases (standalone EXE and installer ZIP)
 and the WinGet community package `LemonVox.LemonVox`, publisher `LemonVox`.
@@ -40,10 +39,10 @@ Use a new output directory. Version 0.0.0 is an unpublished local preview. The o
 contains the standalone EXE, the per-user installer ZIP, a Windows-only checksum file
 and source/version metadata. The ZIP includes the existing icon for MSIX packaging.
 
-The standalone EXE launches directly. Extract the ZIP and run `install.ps1` for a Start
-menu entry and Apps & features registration; optionally pass `-StartAtSignIn`. Existing
-settings are preserved on updates. `uninstall.ps1` keeps settings unless explicitly
-passed `-RemoveSettings`. This path is unsigned; it is not a Store-signed installer.
+The standalone EXE launches directly. Extract the ZIP and run `install.ps1` for built-in
+Lemonade, a Start menu entry, and Apps & features registration. Pass `-StartAtSignIn`
+to launch LemonVox at sign-in. Updates keep settings and model downloads.
+`uninstall.ps1` keeps settings unless you pass `-RemoveSettings`. The installer is unsigned.
 
 For remote testing, the EXE accepts `--sample-wav <path>` and an isolated
 `--settings-key Software\LemonVoxRemoteDebug` profile. Those options replace the
@@ -68,9 +67,9 @@ Keep that identity and Application Id `LemonVox` stable. Supply an explicit incr
 Verify the next version against the highest version already uploaded in Partner Center.
 The product release version is separately recorded in VERSION.txt.
 
-The script copies the existing EXE and notices, derives PNG tiles from the existing
-ICO, declares the desktop/full-trust app and microphone capability, and calls MakeAppx
-with schema/semantic validation enabled. It emits an `.unsigned.msix`, checksum and
+The script copies the EXE, bundled Lemonade, and notices. It derives PNG tiles from
+the existing ICO, declares the desktop/full-trust app and microphone capability, and
+calls MakeAppx with schema and semantic validation enabled. It emits an `.unsigned.msix`, checksum and
 `MSIX-VALIDATION.json`. It does not sign, install or publish the package. An unsigned
 MakeAppx success does not prove installation or Store certification.
 
@@ -78,8 +77,7 @@ Before Store submission:
 
 - Complete developer account registration and reserve LemonVox in Partner Center.
 - Supply the reserved package identity, listing text, screenshots, privacy/support
-  information and an explicit explanation that Lemonade or another compatible local OpenAI server is
-  installed separately and must expose compatible model metadata.
+  information, and an explanation of built-in Lemonade and first-run model downloads.
 - Test a signed/test-deployed package through an owner-authorized route, or a Store
   flight when available; run the Windows App Certification Kit.
 - Verify Start menu launch, tray, microphone and loopback Lemonade, shortcuts, target
@@ -100,8 +98,8 @@ suitable identity and authorized deployment path exist.
 ## WinGet community package
 
 The initial community package uses WinGet portable EXE support. It downloads the
-standalone EXE, not the ZIP, and does not run `install.ps1`. Its alias and uninstall
-registration are managed by WinGet; do not assume the ZIP's Start menu/startup behavior.
+standalone EXE and connects to an existing server. WinGet manages its alias and
+uninstall registration.
 The intended package id is `LemonVox.LemonVox` and command alias is `lemonvox`; the id is
 not claimed to be available in the public index yet.
 

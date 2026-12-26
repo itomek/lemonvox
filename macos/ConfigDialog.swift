@@ -73,6 +73,10 @@ enum RunningAppVersion {
     var saveUpdatePreferences:((Bool,Bool) throws -> Void)?
     private var saveGeneralPreferences: ((TriggerChoice,TriggerChoice,AppearanceChoice) throws -> Void)?
     let endpoint = NSTextField()
+    let switchServer = NSButton()
+    var builtInAvailable = false
+    private var externalEndpoint = DictationConfig.defaultEndpoint
+    private var serverHealth = LV_SERVER_HEALTH_CHECKING
     let transcription = ModelPicker()
     let cleanup = ModelPicker()
     let prompt = NSTextView()
@@ -143,10 +147,13 @@ enum RunningAppVersion {
             let label = NSTextField(labelWithString:text); label.frame = NSRect(x:24,y:y,width:592,height:20)
             label.font = .systemFont(ofSize:13,weight:.medium); view.addSubview(label)
         }
-        label("OpenAI-compatible endpoint", 646)
+        label("Lemonade in use", 646)
         endpoint.frame = NSRect(x:24,y:614,width:444,height:26); endpoint.placeholderString = "http://127.0.0.1:13305/v1"
         endpoint.delegate = self; endpoint.target = self; endpoint.action = #selector(refresh)
         view.addSubview(endpoint)
+        switchServer.target = self; switchServer.action = #selector(switchLemonade)
+        switchServer.frame = NSRect(x:348,y:638,width:268,height:26)
+        view.addSubview(switchServer)
         retry.frame = NSRect(x:476,y:612,width:140,height:30); retry.target = self; retry.action = #selector(refresh); view.addSubview(retry)
         status.frame = NSRect(x:24,y:558,width:592,height:48); status.font = .systemFont(ofSize:12); view.addSubview(status)
         version.frame = NSRect(x:24,y:536,width:592,height:18); version.textColor = .secondaryLabelColor; version.font = .systemFont(ofSize:11); view.addSubview(version)
@@ -302,6 +309,8 @@ enum RunningAppVersion {
         automaticInstallation.state=updates.1 ? .on : .off
         debugDiagnostics.state=log.debugEnabled ? .on : .off
         endpoint.stringValue=config.endpoint; prompt.string=config.cleanupPrompt
+        updateServerChoice()
+        setServerHealth(serverHealth)
         cleanupBackend.selectItem(at:config.cleanupBackend == .lemonade ? 1 : 0)
         cleanupThinking.state = config.cleanupThinking == .serverDefault ? .on : .off
         cleanupThinking.isEnabled=config.cleanupBackend == .lemonade
@@ -353,8 +362,26 @@ enum RunningAppVersion {
     private func populate(_ picker:ModelPicker, models:[LocalModel], selected:String) {
         picker.update(choices:models.map { ModelChoice(id:$0.id,title:$0.id + ($0.cloud_provider != nil ? " · remote" : ($0.downloaded == false ? " · download required" : " · installed"))) },selected:selected)
     }
+    private func updateServerChoice() {
+        let builtIn = endpoint.stringValue == DictationConfig.builtIn
+        if let saved = lastConfig?.endpoint, saved != DictationConfig.builtIn { externalEndpoint = saved }
+        endpoint.isEditable = !builtIn
+        switchServer.title = builtIn ? "Use Existing Server" : "Use Built-in Lemonade"
+        switchServer.isHidden = !builtInAvailable && !builtIn
+    }
+    @objc private func switchLemonade() {
+        guard !installing else { return }
+        guard let saved = lastConfig?.endpoint else { return }
+        let next = saved == DictationConfig.builtIn ? externalEndpoint : DictationConfig.builtIn
+        endpoint.stringValue = next
+        saveConfiguration()
+        endpoint.stringValue = lastConfig?.endpoint ?? saved
+        updateServerChoice()
+        if lastConfig?.endpoint == next { refresh() }
+    }
     func controlTextDidChange(_ notification: Notification) {
         guard notification.object as? NSTextField === endpoint else { return }
+        updateServerChoice()
         invalidateModelSetup(); modelCatalog=nil
         generation += 1; refreshTask?.cancel(); versionTask?.cancel(); loading=false
         status.stringValue="Endpoint changed. Refresh models to discover available choices."
@@ -427,7 +454,7 @@ enum RunningAppVersion {
         let base=endpoint.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         let current=generation
         setupGeneration += 1; let setupToken=setupGeneration
-        installing=true; retry.isEnabled=false; setupTranscription.isEnabled=false; setupCleanup.isEnabled=false
+        installing=true; retry.isEnabled=false; switchServer.isEnabled=false; setupTranscription.isEnabled=false; setupCleanup.isEnabled=false
         setupTask=Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
@@ -489,7 +516,7 @@ enum RunningAppVersion {
         }
     }
     private func resetSetupControls() {
-        installing=false; setupTask=nil; retry.isEnabled=true
+        installing=false; setupTask=nil; retry.isEnabled=true; switchServer.isEnabled=true
         setupTranscription.isEnabled=true; setupCleanup.isEnabled=true
         cancelSetup.isHidden=true; setupProgress.stopAnimation(nil); setupProgress.isHidden=true
     }
@@ -567,6 +594,7 @@ enum RunningAppVersion {
         do {
             if try JSONEncoder().encode(config) != JSONEncoder().encode(previous) {
                 try saveConfig(config); lastConfig=config; log.record(.configSaved)
+                setServerHealth(serverHealth)
             }
             if let validationError { status.stringValue=validationError; configurationError=validationError }
             else if let previousError=configurationError {
@@ -595,18 +623,20 @@ enum RunningAppVersion {
         logPath.stringValue=(log.problem.map { $0 + " · " } ?? "") + log.file.path
     }
     func setServerHealth(_ status: LVServerHealthStatus) {
+        serverHealth = status
+        let server = lastConfig?.endpoint == DictationConfig.builtIn ? DictationConfig.builtIn : "Existing server"
         switch status {
         case LV_SERVER_HEALTH_CONNECTED:
             serverIndicator.contentTintColor = .systemGreen
-            serverStatus.stringValue = "Server connected"
+            serverStatus.stringValue = "\(server) connected"
             serverRequirement.stringValue = "The configured server is reachable. Model availability is checked separately."
         case LV_SERVER_HEALTH_DISCONNECTED:
             serverIndicator.contentTintColor = .systemRed
-            serverStatus.stringValue = "Could not connect to configured server"
-            serverRequirement.stringValue = "Requires Lemonade or another OpenAI-compatible server, running separately, with transcription, chat completion and compatible model discovery."
+            serverStatus.stringValue = "\(server) unavailable"
+            serverRequirement.stringValue = "Check the selected server, then refresh its model list."
         default:
             serverIndicator.contentTintColor = .secondaryLabelColor
-            serverStatus.stringValue = "Checking configured server…"
+            serverStatus.stringValue = "Checking \(server)…"
             serverRequirement.stringValue = "Checking the configured inference server."
         }
         serverStatus.setAccessibilityLabel(serverStatus.stringValue)

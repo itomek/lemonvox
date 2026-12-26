@@ -1,8 +1,24 @@
 # Model setup
 
-LemonVox needs a separately installed and running inference server. Installing
-LemonVox does not install that server, its inference backends or any models.
-Configure its HTTP/HTTPS endpoint ending in `/v1` in Settings.
+Lemonade comes with the macOS app, the Windows installer ZIP and MSIX, and the
+LemonVox Ubuntu .deb. When there is no saved server, LemonVox first checks for
+an existing Lemonade at `http://127.0.0.1:13305/v1`. If it finds one, it uses
+that server and the models already there. Otherwise it starts Built-in
+Lemonade on a private local connection. The Windows standalone EXE, the
+current portable WinGet package, and builds without the bundled helper use
+an existing server.
+
+Open **Settings → Models & Providers** to see **Lemonade in use**, its
+connection status, and the address of an existing server. Use **Use Built-in
+Lemonade** or **Use Existing Server** to switch. Existing deployments can be
+local or remote. Enter their HTTP/HTTPS endpoint ending in `/v1`. LemonVox
+remembers the selected server and shows an error if it goes offline.
+
+The built-in server has its own configuration and model files. Download the
+selected models during setup. The server installs the required inference
+engines when first needed. After the local engines and weights are present,
+dictation can run offline. On Ubuntu ARM64, the built-in catalog offers
+Moonshine for transcription. The other bundled platforms offer Whisper.
 
 Choose a speech recognition model for transcription and a compatible text model
 for cleanup. Settings distinguishes an empty selection, an uninstalled catalog
@@ -25,8 +41,7 @@ For a supported Lemonade server, refresh the catalog and choose the missing
 model's setup action. Review the model name, available size estimate and server
 destination before confirming the download. Files are downloaded by the server
 onto the server's machine. Estimates may be unavailable; actual disk usage and
-additional backend requirements depend on that server. Installation does not
-change credentials or install the server itself.
+additional backend requirements depend on that server. Model setup leaves the server and its credentials in place.
 
 Settings shows download progress and offers cancellation. A cancellation request
 can take time to stop the server worker. Network failure or closing the client

@@ -45,12 +45,14 @@ parts:
       - libgtk-4-dev
       - libadwaita-1-dev
       - libsoup-3.0-dev
+      - libcurl4-openssl-dev
       - libgstreamer1.0-dev
       - libgstreamer-plugins-base1.0-dev
     stage-packages:
       - libgtk-4-1
       - libadwaita-1-0
       - libsoup-3.0-0
+      - libcurl4t64
       - gstreamer1.0-plugins-base
       - gstreamer1.0-pulseaudio
       - gstreamer1.0-plugins-good

@@ -70,7 +70,9 @@ Log out and back in, then enable the desktop integration:
 gnome-extensions enable lemonvox@itomek.com
 ```
 
-Open LemonVox and [connect Lemonade and select models](../docs/model-setup.md).
+Open LemonVox and [select transcription and cleanup models](../docs/model-setup.md).
+The project package includes built-in Lemonade. Settings also accepts an
+existing local or remote server.
 Press **Ctrl+Alt+Space** to start and stop; **Ctrl+Super+Escape** cancels.
 
 [Cleanup settings](../docs/cleanup.md) · [Build, test and packaging](DEVELOPMENT.md) · [Report an issue](https://github.com/itomek/lemonvox/issues)

@@ -1,5 +1,6 @@
 #include "net/endpoint_facts.h"
 
+#include "embedded_lemonade.h"
 #include <ws2tcpip.h>
 
 #include <cstddef>
@@ -90,7 +91,8 @@ bool parse_port(std::string_view port, std::string &canonical) {
 
 bool endpoint_facts(const std::string &endpoint_utf8, lemonvox::ProtocolEndpointFacts &facts) {
     facts = {};
-    const std::string_view text(endpoint_utf8);
+    const std::string_view text = endpoint_utf8 == LV_BUILTIN_LEMONADE ?
+        std::string_view(LV_BUILTIN_BASE) : std::string_view(endpoint_utf8);
     if (text.empty() || text.size() > 2048) return false;
     for (char c : text) {
         const auto byte = static_cast<unsigned char>(c);

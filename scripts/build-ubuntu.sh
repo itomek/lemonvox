@@ -29,9 +29,16 @@ done
 [[ -n "$VERSION" && "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo 'Version must be semantic X.Y.Z.' >&2; exit 2; }
 [[ ! -e "$OUTPUT" && ! -L "$OUTPUT" ]] || { echo 'Output directory must be new; existing paths are preserved.' >&2; exit 2; }
 
-for command in cmake ctest dpkg-deb dpkg glib-compile-schemas sha256sum; do
+for command in cmake ctest dpkg-deb dpkg glib-compile-schemas python3 sha256sum; do
     command -v "$command" >/dev/null || { echo "Missing required command: $command" >&2; exit 1; }
 done
+
+ARCH="$(dpkg --print-architecture)"
+case "$ARCH" in
+    amd64) LEMONADE_PLATFORM=ubuntu-x64 ;;
+    arm64) LEMONADE_PLATFORM=ubuntu-arm64 ;;
+    *) echo "No embedded Lemonade build for Ubuntu $ARCH." >&2; exit 1 ;;
+esac
 
 EXTENSION="$ROOT/ubuntu/extension"
 [[ -f "$EXTENSION/metadata.json" ]] || { echo 'Missing GNOME Shell extension metadata.' >&2; exit 1; }
@@ -59,16 +66,18 @@ ctest --test-dir "$BUILD_DIR" --output-on-failure
 APP="$BUILD_DIR/lemonvox"
 [[ -x "$APP" ]] || { echo "Expected executable at $APP" >&2; exit 1; }
 
-ARCH="$(dpkg --print-architecture)"
 PACKAGE_NAME="lemonvox_${VERSION}_${ARCH}.deb"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/lemonvox-deb.XXXXXX")"
 cleanup() { rm -rf "$STAGE"; }
 trap cleanup EXIT
 
-mkdir "$OUTPUT"
 mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/bin" \
+    "$STAGE/usr/lib/lemonvox" \
     "$STAGE/usr/share/applications" "$STAGE/usr/share/dbus-1/services" \
     "$STAGE/usr/share/doc/lemonvox" "$STAGE/usr/share/gnome-shell/extensions"
+LEMONADE="$STAGE/usr/lib/lemonvox/lemonade"
+python3 "$ROOT/scripts/stage-lemonade.py" "$LEMONADE_PLATFORM" "$LEMONADE"
+"$LEMONADE/lemond" --version
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@ARCH@/$ARCH/g" \
     "$ROOT/ubuntu/packaging/control.in" > "$STAGE/DEBIAN/control"
 install -m 0755 "$APP" "$STAGE/usr/bin/lemonvox"
@@ -82,13 +91,16 @@ glib-compile-schemas "$STAGE/usr/share/gnome-shell/extensions/lemonvox@itomek.co
 install -m 0644 "$ROOT/LICENSE" "$STAGE/usr/share/doc/lemonvox/copyright"
 install -m 0644 "$ROOT/THIRD_PARTY_NOTICES.md" "$STAGE/usr/share/doc/lemonvox/THIRD_PARTY_NOTICES"
 install -m 0644 "$ROOT/third_party/yyjson/LICENSE" "$STAGE/usr/share/doc/lemonvox/yyjson-LICENSE"
-printf 'version: %s\narchitecture: %s\nsource_revision: %s\nsource_dirty: %s\nsource_date_epoch: %s\nscope: Ubuntu 24.04+ GNOME Wayland only; X11 is unsupported.\nlemonade: install and run Lemonade separately.\n' \
+printf 'version: %s\narchitecture: %s\nsource_revision: %s\nsource_dirty: %s\nsource_date_epoch: %s\nscope: Ubuntu 24.04+ GNOME Wayland only; X11 is unsupported.\nlemonade: embedded server included. Select and download models in LemonVox.\n' \
     "$VERSION" "$ARCH" "$SOURCE_REVISION" "$SOURCE_DIRTY" "$SOURCE_DATE_EPOCH" > "$STAGE/usr/share/doc/lemonvox/build-info.txt"
+# The staging directory becomes the archive's root.
+chmod 0755 "$STAGE"
 # Normalize every staged path, including the generated schema cache.  Combined
 # with dpkg-deb's SOURCE_DATE_EPOCH support, this keeps source checkout mtimes
 # out of both tar members rather than merely clamping newly-created files.
 find "$STAGE" -exec touch -h --date="@$SOURCE_DATE_EPOCH" {} +
 
+mkdir "$OUTPUT"
 dpkg-deb --root-owner-group --uniform-compression --build "$STAGE" "$OUTPUT/$PACKAGE_NAME"
 sha256sum "$OUTPUT/$PACKAGE_NAME" > "$OUTPUT/SHA256SUMS-ubuntu-$ARCH.txt"
 printf '%s\narchitecture: %s\nsource: %s\nsource_dirty: %s\nartifact: %s\ninstall: sudo apt install ./%s\n' \

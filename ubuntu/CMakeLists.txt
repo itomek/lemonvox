@@ -4,6 +4,7 @@ project(LemonVoxUbuntu LANGUAGES C CXX)
 
 include(CTest)
 find_package(PkgConfig REQUIRED)
+find_package(CURL REQUIRED)
 pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0 gio-2.0)
 pkg_check_modules(SOUP REQUIRED IMPORTED_TARGET libsoup-3.0)
 pkg_check_modules(GSTREAMER REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0)
@@ -23,11 +24,12 @@ target_compile_definitions(lemonvox_core PRIVATE YYJSON_READER_DEPTH_LIMIT=513)
 target_include_directories(lemonvox_core PUBLIC "${LEMONVOX_ROOT}/core"
     PRIVATE "${LEMONVOX_ROOT}/third_party/yyjson")
 
-add_library(lemonvox_ubuntu_adapters STATIC adapters.cpp)
+add_library(lemonvox_ubuntu_adapters STATIC adapters.cpp "${LEMONVOX_ROOT}/runtime/embedded_lemonade.cpp")
 target_compile_features(lemonvox_ubuntu_adapters PUBLIC cxx_std_17)
 target_compile_options(lemonvox_ubuntu_adapters PRIVATE -Wall -Wextra -Werror)
-target_include_directories(lemonvox_ubuntu_adapters PUBLIC "${CMAKE_CURRENT_LIST_DIR}" "${LEMONVOX_ROOT}/core")
-target_link_libraries(lemonvox_ubuntu_adapters PUBLIC lemonvox_core PkgConfig::GLIB PkgConfig::SOUP PkgConfig::GSTREAMER)
+target_include_directories(lemonvox_ubuntu_adapters PUBLIC "${CMAKE_CURRENT_LIST_DIR}" "${LEMONVOX_ROOT}/core" "${LEMONVOX_ROOT}/runtime"
+    PRIVATE "${LEMONVOX_ROOT}/third_party/yyjson")
+target_link_libraries(lemonvox_ubuntu_adapters PUBLIC lemonvox_core PkgConfig::GLIB PkgConfig::SOUP PkgConfig::GSTREAMER PRIVATE CURL::libcurl)
 
 if(BUILD_TESTING)
     foreach(test_name model_setup model_setup_client)

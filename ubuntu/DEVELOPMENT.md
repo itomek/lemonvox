@@ -7,7 +7,7 @@ when compiling from source; APT installs runtime dependencies for package users.
 
 ```sh
 sudo apt install build-essential cmake pkg-config libgtk-4-dev libadwaita-1-dev \
-  libsoup-3.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+  libsoup-3.0-dev libcurl4-openssl-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-plugins-good gstreamer1.0-pulseaudio pipewire-pulse gjs
 cmake -S ubuntu -B .build/ubuntu -DCMAKE_BUILD_TYPE=Debug
 cmake --build .build/ubuntu --parallel

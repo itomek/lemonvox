@@ -375,7 +375,7 @@ int main() {
         window.set_server_health(LV_SERVER_HEALTH_DISCONNECTED);
         const auto disconnected = text_of(item(window, SettingsControl::endpoint_hint));
         CHECK(disconnected.find(L"Could not connect") != std::wstring::npos);
-        CHECK(disconnected.find(L"Lemonade or another compatible OpenAI server") != std::wstring::npos);
+        CHECK(disconnected.find(L"Existing server · http://127.0.0.1:13305/v1") != std::wstring::npos);
         CHECK(!IsWindowVisible(item(window, SettingsControl::routing_note)));
         CHECK(text_of(item(window, SettingsControl::status)) == L"Loading models from server\u2026");
         CHECK(combo_items(item(window, SettingsControl::asr_combo)) == std::vector<std::wstring>{L"whisper-old"});

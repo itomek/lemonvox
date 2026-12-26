@@ -10,7 +10,18 @@ $target = Join-Path $env:LOCALAPPDATA 'Programs\LemonVox'
 $installedExe = Join-Path $target 'LemonVox.exe'
 Get-Process -Name LemonVox -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -and ([IO.Path]::GetFullPath($_.Path) -eq [IO.Path]::GetFullPath($installedExe)) } |
-    ForEach-Object { Stop-Process -Id $_.Id; $_.WaitForExit(5000) | Out-Null }
+    ForEach-Object {
+        Stop-Process -Id $_.Id
+        if (-not $_.WaitForExit(5000)) { throw 'LemonVox is still running. Close it and retry.' }
+    }
+
+# Windows closes LemonVox's process job on exit. Wait for that exact child.
+$lemonadeExe = Join-Path $target 'Lemonade\lemond.exe'
+Get-Process -Name lemond -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $lemonadeExe } |
+    ForEach-Object {
+        if (-not $_.WaitForExit(5000)) { throw 'Built-in Lemonade is still running. Retry after it exits.' }
+    }
 
 foreach ($link in (Join-Path ([Environment]::GetFolderPath('Programs')) 'LemonVox.lnk'),
                   (Join-Path ([Environment]::GetFolderPath('Startup')) 'LemonVox.lnk')) {

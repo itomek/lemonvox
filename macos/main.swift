@@ -98,7 +98,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
     let syntheticRun = CommandLine.arguments.contains("--sample") || CommandLine.arguments.contains(where: { $0.hasPrefix("--smoke-") })
     var sampleMode = CommandLine.arguments.contains("--smoke-cancel") || CommandLine.arguments.contains("--sample")
     let capture = Recorder()
-    let transport = LocalHTTP()
+    let transport = LocalHTTP(route: EmbeddedLemonade.route)
     var meter: Timer?
     var inserting = false
     lazy var paste = PasteTransaction(clipboard:SystemClipboard(), modifiersReleased: { pasteModifiersReleased() })
@@ -131,7 +131,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
         return UpdateSafety(sessionBusy:self.workflowBusy || self.sampleSession.state != LV_IDLE,
             pasteBusy:self.inserting || self.paste.active,pendingText:self.pendingText != nil,settingsOpen:self.configuring)
     },changed:{ [weak self] in self?.updateMenuIndicator() })
-    let serverHealth = ServerHealthMonitor(transport: LocalHTTP())
+    let serverHealth = ServerHealthMonitor(transport: LocalHTTP(route: EmbeddedLemonade.route))
     let diagnostics = DiagnosticLog.shared
     lazy var settings: SettingsController = {
         let synthetic = syntheticRun
@@ -224,7 +224,16 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
             guard let self, self.settingsLoaded else { return }
             self.settings.setServerHealth(status)
         }
-        if !syntheticRun { serverHealth.start(endpoint:config.endpoint) }
+        if !syntheticRun {
+            EmbeddedLemonade.configure()
+            if lv_lemonade_available() != 0 && UserDefaults.standard.data(forKey: "dictationConfig") == nil {
+                config.endpoint = String(cString: lv_lemonade_first_endpoint())
+                if let saved = try? JSONEncoder().encode(config) {
+                    try? SettingsPersistence.write(["dictationConfig": saved])
+                }
+            }
+            serverHealth.start(endpoint: config.endpoint)
+        }
         diagnostics.record(.appStarted)
         if CommandLine.arguments.contains("--debug-status") {
             reportDebugState()
@@ -601,6 +610,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
             try self.commitGeneralPreferences(trigger:trigger, cancellation:cancellation,
                                               appearance:appearance)
         }
+        settings.builtInAvailable = lv_lemonade_available() != 0
         settings.show(config:config, save: { [weak self] updated in
             guard let self else { return }
             try SettingsPersistence.write(["dictationConfig":try JSONEncoder().encode(updated)])
@@ -761,7 +771,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
     }
 
     private func workflowConfiguration() -> WorkflowBridgeConfig {
-        let components = URLComponents(string: config.endpoint)
+        let components = URLComponents(string: DictationConfig.requestEndpoint(config.endpoint))
         let url = components?.url
         let endpoint = WorkflowBridgeEndpointFacts(
             canonicalBaseURL: url?.absoluteString ?? config.endpoint,
@@ -1063,6 +1073,7 @@ let hotKeyHandler: EventHandlerUPP = { _, event, context in
             // workflow, so preserve the former unconditional shutdown path.
             transport.close()
         }
+        lv_lemonade_shutdown()
         binding.clear()
         cancellationBinding.clear()
         if let handler { RemoveEventHandler(handler) }

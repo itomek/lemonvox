@@ -82,7 +82,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes cmake ninja-build g++ pkg-config libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-pulseaudio gjs libglib2.0-bin desktop-file-utils
+          sudo apt-get install --yes cmake ninja-build g++ pkg-config libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev libcurl4-openssl-dev libdrm-amdgpu1 libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-pulseaudio gjs libglib2.0-bin desktop-file-utils
       - name: Build and test pinned source package
         env:
           SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
@@ -173,7 +173,7 @@ jobs:
           cat > "$RUNNER_TEMP/ubuntu-release-notes.md" <<NOTES
           Ubuntu 24.04+ GNOME Wayland packages, built and tested for amd64 and arm64 from reviewed source $SOURCE_COMMIT.
 
-          Download the .deb matching the machine architecture and run sudo apt install ./lemonvox_${RELEASE_VERSION}_ARCH.deb. Requires a separately configured Lemonade or compatible inference server. Enable the LemonVox GNOME extension, then log out and back in after first install or an extension upgrade.
+          Download the .deb matching the machine architecture and run sudo apt install ./lemonvox_${RELEASE_VERSION}_ARCH.deb. Embedded Lemonade is included. Open LemonVox to select and download models, or configure an existing server. Enable the LemonVox GNOME extension, then log out and back in after first install or an extension upgrade.
 
           Package build and CTest checks passed on both architectures. These checks do not establish physical microphone, desktop paste, or model fidelity on every machine. These are downloadable Debian packages; this release does not change APT hosting.
           NOTES

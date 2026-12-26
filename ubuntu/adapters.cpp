@@ -1,5 +1,6 @@
 #include "adapters.h"
 
+#include "embedded_lemonade.h"
 #include <gst/app/gstappsink.h>
 #include <gst/gst.h>
 #include <libsoup/soup.h>
@@ -133,7 +134,8 @@ bool parse_port(std::string_view port, std::string &canonical) {
 
 bool endpoint_facts(const std::string &endpoint_utf8, ProtocolEndpointFacts &facts) {
     facts = {};
-    const std::string_view text(endpoint_utf8);
+    const std::string_view text = endpoint_utf8 == LV_BUILTIN_LEMONADE ?
+        std::string_view(LV_BUILTIN_BASE) : std::string_view(endpoint_utf8);
     if (text.empty() || text.size() > 2048) return false;
     for (char value : text) {
         const auto byte = static_cast<unsigned char>(value);
@@ -1090,6 +1092,10 @@ void SoupByteTransport::send(OperationId operation, TransportRequest request, Tr
         if (state->closed) return;
         native->key = state->next_key++;
         state->requests.emplace(native->key, native);
+    }
+    if (!route_builtin_lemonade(request)) {
+        finish_transport(native, transport_error(AdapterError::network));
+        return;
     }
     const bool headers_valid = std::all_of(request.headers.begin(), request.headers.end(), [](const TransportHeader &header) {
         return valid_header_name(header.name) && valid_header_value(header.value);

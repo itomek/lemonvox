@@ -42,7 +42,7 @@ class PreferencesStore {
 public:
     // `registry_subkey` is relative to HKEY_CURRENT_USER; tests pass a scratch key.
     explicit PreferencesStore(std::wstring registry_subkey = L"Software\\LemonVox");
-    WinPreferences load() const;
+    WinPreferences load(bool *has_endpoint = nullptr) const;
     // Atomically saves all values; false preserves the previously saved snapshot.
     bool save(const WinPreferences &preferences) const;
     // Removes the whole subkey; used by tests and uninstall.
